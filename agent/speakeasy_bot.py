@@ -18,6 +18,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from typing import Callable, Dict, Optional
 
+from agent.deadline import DEADLINE
+
 TIMEOUT_REPLY = ("Sorry, that is taking me longer than expected. "
                  "Could you try again, or ask a more specific question?")
 ERROR_REPLY = "Sorry, something went wrong on my side. Could you try again?"
@@ -90,12 +92,17 @@ class SpeakeasyBot:
         except Exception:  # never let a worker die silently
             self.log.exception("Room [%s] unexpected failure while handling a message", room.room_id)
 
+    def _answer(self, message: str, room_id: str, deadline: float) -> str:
+        DEADLINE.set(deadline)  # each compute thread runs one message at a time
+        return self.answer_fn(message, room_id)
+
     def _compute_reply(self, message: str, room_id: str) -> str:
-        future = self._compute.submit(self.answer_fn, message, room_id)
+        deadline = time.monotonic() + self.reply_timeout_s
+        future = self._compute.submit(self._answer, message, room_id, deadline)
         try:
             reply = future.result(timeout=self.reply_timeout_s)
         except FuturesTimeout:
-            # The computation keeps running in the background; Python can't cancel it.
+            # The computation keeps running, but skips its remaining LLM calls (agent.deadline).
             self._count("timeouts")
             self.log.warning("Room [%s] answer exceeded %.0f s", room_id, self.reply_timeout_s)
             return TIMEOUT_REPLY

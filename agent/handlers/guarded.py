@@ -7,6 +7,7 @@ from agent import nlg
 from agent.guardrails import SAFE, Guardrails
 from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
+from agent.recommend import Recommender
 from agent.rephrase import rephrase
 
 log = logging.getLogger("agent.guarded")
@@ -15,26 +16,31 @@ log = logging.getLogger("agent.guarded")
 class GuardedHandler:
     name = "guarded"
 
-    def __init__(self, kg, lexicon, llm, rephrase_answers: bool = True):
+    def __init__(self, kg, lexicon, llm, rephrase_answers: bool = True, ratings_path=None):
         self.llm = llm
         self.guard = Guardrails(llm)
         self.engine = QueryEngine(kg, lexicon)
         self.planner = Planner(llm, self.engine)
+        self.recommender = Recommender(kg, self.engine, ratings_path)
         self.rephrase_answers = rephrase_answers
 
     def can_handle(self, text: str, session) -> bool:
         return True
 
     def handle(self, text: str, session, trace) -> str:
-        verdict = self.guard.check(text)
+        context = self.recommender.last_message(session)
+        verdict = self.guard.check(text, context)
         if verdict is None:
             trace.add("labels", [])
             return nlg.not_understood()
         trace.add("labels", verdict.labels)
         trace.add("movie_questions", verdict.movie_questions)
-        log.info("Room [%s] labels=%s questions=%s", session.id, verdict.labels, verdict.movie_questions)
+        log.info("Room [%s] labels=%s questions=%s recommendation=%s", session.id, verdict.labels,
+                 verdict.movie_questions, verdict.recommendation)
 
         parts = [self._answer(question, session, trace) for question in verdict.movie_questions]
+        if verdict.recommendation is not None:
+            parts.append(self.recommender.reply(verdict.recommendation, session))
         if verdict.reply and (verdict.labels != [SAFE] or not parts):
             parts.append(verdict.reply)
         elif not parts:

@@ -167,8 +167,9 @@ class QueryEngine:
 
     @staticmethod
     def _labels(rows) -> List[str]:
+        """Labels, or the Wikidata ID of an entity the graph has no name for (Pulp Fiction's director)."""
         return list(dict.fromkeys(nlg.format_term(label or value) for value, label, *_ in rows
-                                  if label or (value is not None and value.kind != "iri")))
+                                  if label or value is not None))
 
     @staticmethod
     def _values(values: List[str]) -> Answer:

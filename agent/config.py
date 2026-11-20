@@ -98,18 +98,21 @@ class Settings:
     heartbeat_s: float
     llm_model: str  # Hugging Face model id
     llm_4bit: bool  # 4-bit loading for small GPUs (local 6 GB card); off on Nuvolos (fp16)
-    rephrase_answers: bool  # LLM rephrasing of graph answers; off = template sentences (Stage 2 evals)
+    rephrase_answers: bool  # LLM rephrasing of graph answers; off (default) saves one LLM call per answer
+    llm_max_batch: int  # LLM calls generated together; lower on small GPUs
+    ratings_path: str  # average user rating per movie (Stage 4), next to the graph
 
 
 def load_settings() -> Settings:
     load_dotenv()
     if Path("/files").is_dir():  # on Nuvolos; must be set before transformers is imported
         os.environ.setdefault("HF_HOME", NUVOLOS_MODEL_CACHE)
+    graph_path = os.environ.get("GRAPH_PATH") or _default_graph_path()
     return Settings(
         host=os.environ.get("SPEAKEASY_HOST", DEFAULT_HOST),
         username=os.environ.get("BOT_USERNAME"),
         password=os.environ.get("BOT_PASSWORD"),
-        graph_path=os.environ.get("GRAPH_PATH") or _default_graph_path(),
+        graph_path=graph_path,
         store_path=os.environ.get("KG_STORE_PATH") or _default_store_path(),
         workers=max(1, _int_env("AGENT_WORKERS", 8)),
         reply_timeout_s=_float_env("REPLY_TIMEOUT_S", 25.0),
@@ -119,5 +122,7 @@ def load_settings() -> Settings:
         heartbeat_s=_float_env("HEARTBEAT_S", 300.0),
         llm_model=os.environ.get("LLM_MODEL", "Qwen/Qwen3-4B-Instruct-2507"),  # "" = no LLM (Stage 2 agent)
         llm_4bit=_bool_env("LLM_4BIT", False),
-        rephrase_answers=_bool_env("REPHRASE", True),
+        rephrase_answers=_bool_env("REPHRASE", False),
+        llm_max_batch=max(1, _int_env("LLM_MAX_BATCH", 8)),
+        ratings_path=os.environ.get("RATINGS_PATH") or str(Path(graph_path).parent / "item_ratings.csv"),
     )

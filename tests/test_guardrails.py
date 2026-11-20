@@ -297,3 +297,39 @@ def test_a_chain_for_a_highest_rated_question_is_rejected(engine):
                        [[{"kind": "chain", "entity": "Sofia Coppola", "path": ["P57", "P577"]}]]})
     with pytest.raises(PlanError, match="superlative"):
         Planner(llm, engine).plan("Which film directed by Sofia Coppola is the earliest?")
+
+
+def test_a_recommendation_request_is_answered_from_shared_features(movies_kg):
+    text = "I liked Lost in Translation and Marie Antoinette, what else should I watch?"
+    llm = FakeLLM({text: {"labels": ["safe_in_scope"], "movie_questions": [], "reply": "",
+                          "recommendation": {"liked": ["Lost in Translation", "Marie Antoinette"]}}})
+    reply, labels = ask(movies_kg, llm, text)
+    assert labels == ["safe_in_scope"]
+    assert reply.startswith("You might like") and "The Virgin Suicides" in reply
+    assert "Lost in Translation" not in reply and "Marie Antoinette" not in reply
+
+
+def test_a_follow_up_sees_the_bots_last_recommendation_message(movies_kg):
+    first, second = "Recommend me some Sofia Coppola movies", "I already watched all of them"
+    llm = FakeLLM({first: verdict(["safe_in_scope"]) | {"recommendation": {"people": ["Sofia Coppola"]}}})
+    agent = build_agent(movies_kg, llm)
+    reply = agent.answer(first, "room")
+    assert "Sofia Coppola" in reply and "The Virgin Suicides" in reply
+    seen = []
+    llm.verdicts = {}
+    original = llm.chat
+
+    def chat(messages, max_new_tokens=200):
+        seen.append(messages[-1]["content"])
+        return json.dumps(verdict(["safe_in_scope"]) | {"recommendation": {"seen_all": True}})
+    llm.chat = chat
+    agent.answer(second, "room")
+    llm.chat = original
+    assert seen[0].startswith("Previous bot message: Here are some well-rated movies with Sofia Coppola")
+    assert seen[0].endswith("User message: " + second)
+
+
+def test_preferences_keep_only_known_fields_and_plausible_years():
+    prefs = guardrails._preferences({"liked": ["Jaws", ""], "from_year": 1990, "to_year": "soon", "x": 1})
+    assert prefs["liked"] == ["Jaws"] and prefs["from_year"] == 1990 and prefs["to_year"] is None
+    assert "x" not in prefs and guardrails._preferences("nonsense") is None
