@@ -309,24 +309,58 @@ def test_a_recommendation_request_is_answered_from_shared_features(movies_kg):
     assert "Lost in Translation" not in reply and "Marie Antoinette" not in reply
 
 
-def test_a_follow_up_sees_the_bots_last_recommendation_message(movies_kg):
-    first, second = "Recommend me some Sofia Coppola movies", "I already watched all of them"
-    llm = FakeLLM({first: verdict(["safe_in_scope"]) | {"recommendation": {"people": ["Sofia Coppola"]}}})
-    agent = build_agent(movies_kg, llm)
-    reply = agent.answer(first, "room")
-    assert "Sofia Coppola" in reply and "The Virgin Suicides" in reply
-    seen = []
-    llm.verdicts = {}
-    original = llm.chat
+class Conversation(FakeLLM):
+    """A guard that answers each turn with the next scripted verdict and records what it was shown."""
 
-    def chat(messages, max_new_tokens=200):
-        seen.append(messages[-1]["content"])
-        return json.dumps(verdict(["safe_in_scope"]) | {"recommendation": {"seen_all": True}})
-    llm.chat = chat
-    agent.answer(second, "room")
-    llm.chat = original
-    assert seen[0].startswith("Previous bot message: Here are some well-rated movies with Sofia Coppola")
-    assert seen[0].endswith("User message: " + second)
+    def __init__(self, *verdicts):
+        super().__init__({})
+        self.turns, self.shown = list(verdicts), []
+
+    def chat(self, messages, max_new_tokens=200):
+        self.shown.append(messages[-1]["content"])
+        return json.dumps(self.turns.pop(0))
+
+
+def recommend(**preferences):
+    return verdict(["safe_in_scope"]) | {"recommendation": preferences}
+
+
+def test_the_guard_reads_the_recent_conversation_without_labels(movies_kg):
+    llm = Conversation(recommend(people=["Sofia Coppola"]), recommend(people=["Sofia Coppola"]))
+    agent = build_agent(movies_kg, llm)
+    agent.answer("Recommend me some Sofia Coppola movies", "room")
+    agent.answer("any more?", "room")
+    assert llm.shown[0] == "Recommend me some Sofia Coppola movies"
+    assert llm.shown[1].startswith("Conversation so far:\nUser: Recommend me some Sofia Coppola movies\n"
+                                   "Bot: Here are some well-rated movies with Sofia Coppola")
+    assert llm.shown[1].endswith("\n\nCurrent message: any more?")
+
+
+def test_a_new_request_starts_over(movies_kg):
+    llm = Conversation(recommend(liked=["Lost in Translation", "Marie Antoinette"]),
+                       recommend(genres=["science fiction film"]))
+    agent = build_agent(movies_kg, llm)
+    agent.answer("I liked Lost in Translation and Marie Antoinette", "room")
+    reply = agent.answer("Now recommend me a science fiction movie", "room")
+    assert reply.startswith("[safe_in_scope] Here are some well-rated science fiction movies:")
+    assert "Like the films you mentioned" not in reply
+
+
+def test_seen_suggestions_lead_to_similar_films(movies_kg):
+    coppola = ["Lost in Translation", "Marie Antoinette", "The Virgin Suicides"]
+    llm = Conversation(recommend(people=["Sofia Coppola"]), recommend(people=["Sofia Coppola"], watched=coppola))
+    agent = build_agent(movies_kg, llm)
+    agent.answer("Recommend me some Sofia Coppola movies", "room")
+    reply = agent.answer("I already watched all of them", "room")
+    assert reply.startswith("[safe_in_scope] Since you have seen those, you might also like")
+    assert not any(film in reply.split("like", 1)[1].split(":")[0] for film in coppola)
+
+
+def test_a_broad_request_gets_one_clarifying_question(movies_kg):
+    llm = Conversation(recommend(), recommend(from_year=1990, to_year=2009))
+    agent = build_agent(movies_kg, llm)
+    assert "What are you in the mood for?" in agent.answer("Recommend me a movie", "room")
+    assert "well-rated movies from 1990 to 2009" in agent.answer("something from the 90s or 2000s", "room")
 
 
 def test_preferences_keep_only_known_fields_and_plausible_years():

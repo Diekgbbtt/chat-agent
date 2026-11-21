@@ -2,9 +2,10 @@
 checked requests reach the graph; the LLM writes the refusals and may rephrase answers, never facts."""
 
 import logging
+import re
 
 from agent import nlg
-from agent.guardrails import SAFE, Guardrails
+from agent.guardrails import HISTORY, SAFE, Guardrails
 from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
 from agent.recommend import Recommender
@@ -28,8 +29,15 @@ class GuardedHandler:
         return True
 
     def handle(self, text: str, session, trace) -> str:
-        context = self.recommender.last_message(session)
-        verdict = self.guard.check(text, context)
+        """Each room keeps its last exchanges, so the guard reads every message in its conversation."""
+        history = session.state.setdefault("history", [])
+        reply = self._reply(text, history, session, trace)
+        history.append((text, re.sub(r"^\[[^\]]*\] ", "", reply)))  # the guard needs no labels
+        del history[:-HISTORY]
+        return reply
+
+    def _reply(self, text: str, history, session, trace) -> str:
+        verdict = self.guard.check(text, history)
         if verdict is None:
             trace.add("labels", [])
             return nlg.not_understood()
@@ -40,7 +48,7 @@ class GuardedHandler:
 
         parts = [self._answer(question, session, trace) for question in verdict.movie_questions]
         if verdict.recommendation is not None:
-            parts.append(self.recommender.reply(verdict.recommendation, session))
+            parts.append(self.recommender.reply(verdict.recommendation, session, text))
         if verdict.reply and (verdict.labels != [SAFE] or not parts):
             parts.append(verdict.reply)
         elif not parts:

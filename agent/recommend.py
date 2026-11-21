@@ -1,7 +1,7 @@
 """Stage 4: movie recommendations from the graph, over a multi-turn conversation.
 
-The guard turns each message into preferences (liked, watched or disliked films, genres, people, years);
-they accumulate in the session. With liked films, the films that share their features are recommended,
+The guard reads the recent conversation and says whether a message is a new request and what it adds
+(liked, watched or disliked films, genres, people, years); a new request starts over, a follow-up adds. With liked films, the films that share their features are recommended,
 rarer shared features weighing more (a costume designer counts more than "drama film"). With only
 constraints, the best-rated matching films are recommended, after one clarifying question if the
 request is too broad. No LLM call is made here.
@@ -9,6 +9,7 @@ request is too broad. No LLM call is made here.
 
 import csv
 import math
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,11 +27,8 @@ FETCH = 6  # features used to collect candidates
 SCORED = 12  # features used to score them
 BROAD = 50  # more matching films than this, without liked films: ask a clarifying question first
 YEAR = "xsd:integer(SUBSTR(STR(?d), 1, 4))"
-
-
-def _state(session) -> dict:
-    return session.state.setdefault("rec", {"liked": [], "excluded": [], "genres": [], "people": [],
-                                            "from_year": None, "to_year": None, "asked": False, "shown": []})
+REQUEST = re.compile(r"\b(re+c+o+m+e*n+d|suggest)", re.IGNORECASE)  # also "reccomend", "recomend"
+PERIOD = re.compile(r"\d|\b(old|new|recent|classic|decade|century|modern|latest)", re.IGNORECASE)
 
 
 class Recommender:
@@ -47,58 +45,74 @@ class Recommender:
 
     # --- conversation -------------------------------------------------------
 
-    def active(self, session) -> bool:
-        return "rec" in session.state
-
-    def reply(self, preferences: dict, session) -> str:
-        state = _state(session)
-        unknown = self._update(state, preferences)
+    def reply(self, preferences: dict, session, text: str = "") -> str:
+        """Recommendations for what the user wants now; the guard has read the conversation."""
+        if REQUEST.search(text):  # "recommend me a comedy" always starts over, whatever the model said
+            preferences = dict(preferences, new=True)
+        if preferences.get("new") and text and not PERIOD.search(text):  # a period carried over from before
+            preferences = dict(preferences, from_year=None, to_year=None)
+        state, unknown = self._resolve(self._merge(preferences, session))
+        asked = session.state.pop("rec_asked", False)  # the bot's last turn was a clarifying question
         if unknown:
             return nlg.unknown_entity(" or ".join(unknown)) + " " + self._question(state)
         if state["liked"]:
             films, reason = self._similar(state)
-            text = (f"You might like {nlg.join_and(films)}. Like the films you mentioned, they share {reason}."
-                    if films else None)
-        else:
-            if not (state["genres"] or state["people"] or state["from_year"] or state["to_year"]):
-                return self._ask(state)
-            films = self._matching(state)
-            if len(films) > BROAD and not state["asked"]:
-                return self._ask(state)
-            state["shown"] = self._best(films)
-            films = [self.lex.label(q) for q in state["shown"]]
-            text = f"Here are some well-rated {self._describe(state)}: {nlg.join_and(films)}." if films else None
-        if not text:
-            return "Sorry, I couldn't find a matching movie in my knowledge graph. " + self._question(state)
-        state["last"] = text
-        return text
+            if films:
+                return f"You might like {nlg.join_and(films)}. Like the films you mentioned, they share {reason}."
+            return "Sorry, I couldn't find a similar movie in my knowledge graph. " + self._question(state)
+        if not (state["genres"] or state["people"] or state["from_year"] or state["to_year"]):
+            return self._ask(state, session)
+        matching = self._matching(state)
+        if len(matching) > BROAD and not asked:
+            return self._ask(state, session)
+        best = self._best(matching)
+        text = f"Here are some well-rated {self._describe(state)}: {nlg.join_and(self._names(best))}." if best else ""
+        if len(best) < SHOWN and state["seen"]:  # ran out ("I already watched all of them"): more like those
+            more, reason = self._similar(dict(state, liked=state["seen"], people=[]))
+            more = [m for m in more if m not in self._names(best)][:SHOWN - len(best)]
+            if more:
+                text += (f" {'Since you have seen the others' if best else 'Since you have seen those'}, you might "
+                         f"also like {nlg.join_and(more)}: like them, they share {reason}.")
+        return text.strip() or "Sorry, I couldn't find a matching movie in my knowledge graph. " + self._question(state)
 
-    def last_message(self, session) -> str:
-        return session.state.get("rec", {}).get("last", "")
-
-    def _update(self, state: dict, prefs: dict) -> List[str]:
-        unknown = []
-        for name in prefs.get("liked", []):
-            film = self._film(name)
-            (state["liked"].append(film) if film else unknown.append(name))
-        for name in prefs.get("watched", []) + prefs.get("disliked", []):
-            film = self._film(name)
-            if film:
-                state["excluded"].append(film)
-        if prefs.get("seen_all"):  # "I already watched all of them": films like those, beyond the old filter
-            state["liked"] += state["shown"]
-            state["excluded"] += state["shown"]
-            state["people"] = []
-        for name in prefs.get("genres", []):
-            genre = self._genre(name)
-            (state["genres"].append(genre) if genre else unknown.append(name))
-        for name in prefs.get("people", []):
-            person = next((q for q in self.engine.resolve(name) if self.lex.is_human(q)), None)
-            (state["people"].append(person) if person else unknown.append(name))
+    @staticmethod
+    def _merge(prefs: dict, session) -> dict:
+        """A new request starts over; a follow-up adds to the wishes so far, a new genre or period replaces the old."""
+        wishes = {} if prefs.get("new") else session.state.get("rec", {})
+        merged = {key: wishes.get(key, []) + prefs.get(key, []) for key in ("liked", "watched", "disliked", "people")}
+        merged["genres"] = prefs.get("genres") or wishes.get("genres", [])
         for key in ("from_year", "to_year"):
-            if prefs.get(key) is not None:
-                state[key] = prefs[key]
-        return unknown
+            merged[key] = prefs.get(key) if prefs.get("from_year") or prefs.get("to_year") else wishes.get(key)
+        session.state["rec"] = merged
+        return merged
+
+    def _resolve(self, prefs: dict):
+        """Names to Q-ids; the names that are not in the graph."""
+        state = {"liked": [], "seen": [], "excluded": [], "genres": [], "people": [],
+                 "from_year": prefs.get("from_year"), "to_year": prefs.get("to_year")}
+        unknown = []
+        for key, find in (("liked", self._film), ("genres", self._genre), ("people", self._person)):
+            for name in prefs.get(key, []):
+                found = find(name)
+                if found:
+                    state[key].append(found)
+                elif key == "people" and self._film(name):  # the model sometimes files a film under people
+                    state["liked"].append(self._film(name))
+                else:
+                    unknown.append(name)
+        for key, target in (("watched", "seen"), ("disliked", "excluded")):
+            for name in prefs.get(key, []):
+                film = self._film(name)
+                if film:
+                    state[target].append(film)
+        state["excluded"] += state["seen"]
+        return state, unknown
+
+    def _names(self, films) -> List[str]:
+        return [self.lex.label(q) for q in films]
+
+    def _person(self, name: str) -> Optional[str]:
+        return next((q for q in self.engine.resolve(name) if self.lex.is_human(q)), None)
 
     def _film(self, name: str) -> Optional[str]:
         film = next((q for q in self.engine.resolve(name) if self.lex.is_film(q)), None)
@@ -121,10 +135,9 @@ class Recommender:
                     return q
         return None
 
-    def _ask(self, state: dict) -> str:
-        state["asked"] = True
-        state["last"] = self._question(state)
-        return state["last"]
+    def _ask(self, state: dict, session) -> str:
+        session.state["rec_asked"] = True
+        return self._question(state)
 
     @staticmethod
     def _question(state: dict) -> str:
@@ -201,11 +214,11 @@ class Recommender:
             candidates &= set(self._matching(state))
         candidates -= set(state["excluded"]) | set(state["liked"])
         scores = {c: sum(weights[f] for f in top if c in holders[f]) for c in candidates}
-        best = state["shown"] = self._best(candidates, scores)
+        best = self._best(candidates, scores)
         if not best:
             return [], ""
         reason = max(top, key=lambda f: weights[f] * sum(c in holders[f] for c in best))
-        return [self.lex.label(q) for q in best], self._feature_text(reason)
+        return self._names(best), self._feature_text(reason)
 
     def _feature_text(self, feature) -> str:
         prop, value = feature
