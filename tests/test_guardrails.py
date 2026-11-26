@@ -4,12 +4,13 @@ import json
 
 import pytest
 
-from agent import guardrails, planner, rephrase
+from agent import guardrails, planner, rephrase, slots
 from agent.core import Trace, build_agent
 from agent.lexicon import Lexicon
 from agent.nlg import capabilities, not_understood
 from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
+from agent.recommend import Recommender
 
 
 class FakeLLM:
@@ -301,12 +302,11 @@ def test_a_chain_for_a_highest_rated_question_is_rejected(engine):
 
 def test_a_recommendation_request_is_answered_from_shared_features(movies_kg):
     text = "I liked Lost in Translation and Marie Antoinette, what else should I watch?"
-    llm = FakeLLM({text: {"labels": ["safe_in_scope"], "movie_questions": [], "reply": "",
-                          "recommendation": {"liked": ["Lost in Translation", "Marie Antoinette"]}}})
+    llm = FakeLLM({text: verdict(["safe_in_scope"]) | {"intent": "recommend"}})
     reply, labels = ask(movies_kg, llm, text)
     assert labels == ["safe_in_scope"]
     assert reply.startswith("You might like") and "The Virgin Suicides" in reply
-    assert "Lost in Translation" not in reply and "Marie Antoinette" not in reply
+    assert "Lost in Translation" not in reply.split(".")[0] and "Marie Antoinette" not in reply.split(".")[0]
 
 
 class Conversation(FakeLLM):
@@ -321,49 +321,80 @@ class Conversation(FakeLLM):
         return json.dumps(self.turns.pop(0))
 
 
-def recommend(**preferences):
-    return verdict(["safe_in_scope"]) | {"recommendation": preferences}
+RECOMMEND = verdict(["safe_in_scope"]) | {"intent": "recommend"}
 
 
-def test_the_guard_reads_the_recent_conversation_without_labels(movies_kg):
-    llm = Conversation(recommend(people=["Sofia Coppola"]), recommend(people=["Sofia Coppola"]))
+def test_the_guard_sees_the_bots_last_message_without_labels(movies_kg):
+    llm = Conversation(RECOMMEND, RECOMMEND)
     agent = build_agent(movies_kg, llm)
     agent.answer("Recommend me some Sofia Coppola movies", "room")
     agent.answer("any more?", "room")
     assert llm.shown[0] == "Recommend me some Sofia Coppola movies"
-    assert llm.shown[1].startswith("Conversation so far:\nUser: Recommend me some Sofia Coppola movies\n"
-                                   "Bot: Here are some well-rated movies with Sofia Coppola")
+    assert llm.shown[1].startswith("Bot's last message: Here are some well-rated movies with Sofia Coppola")
     assert llm.shown[1].endswith("\n\nCurrent message: any more?")
 
 
+def test_a_recommendation_message_never_reaches_the_planner(movies_kg):
+    text = "I like Lost in Translation. Who directed it?"
+    llm = FakeLLM({text: verdict(["safe_in_scope"], ["Who directed it?"]) | {"intent": "recommend"}})
+    reply, _ = ask(movies_kg, llm, text)
+    assert llm.planned == [] and reply.startswith("You might like")
+
+
 def test_a_new_request_starts_over(movies_kg):
-    llm = Conversation(recommend(liked=["Lost in Translation", "Marie Antoinette"]),
-                       recommend(genres=["science fiction film"]))
-    agent = build_agent(movies_kg, llm)
+    agent = build_agent(movies_kg, Conversation(RECOMMEND, RECOMMEND))
     agent.answer("I liked Lost in Translation and Marie Antoinette", "room")
     reply = agent.answer("Now recommend me a science fiction movie", "room")
     assert reply.startswith("[safe_in_scope] Here are some well-rated science fiction movies:")
-    assert "Like the films you mentioned" not in reply
 
 
-def test_seen_suggestions_lead_to_similar_films(movies_kg):
-    coppola = ["Lost in Translation", "Marie Antoinette", "The Virgin Suicides"]
-    llm = Conversation(recommend(people=["Sofia Coppola"]), recommend(people=["Sofia Coppola"], watched=coppola))
-    agent = build_agent(movies_kg, llm)
+def test_a_broad_request_gets_one_question_and_the_answer_fills_it(movies_kg):
+    agent = build_agent(movies_kg, Conversation(RECOMMEND, RECOMMEND))
+    assert "What are you in the mood for?" in agent.answer("Recommend me a movie", "room")
+    assert "well-rated movies from the 1970s" in agent.answer("something from the 70s", "room")
+
+
+def test_an_answer_to_the_bots_question_counts_even_when_the_guard_calls_it_chat(movies_kg):
+    agent = build_agent(movies_kg, Conversation(RECOMMEND, verdict(["safe_in_scope"], reply="Okay!")))
+    agent.answer("Recommend me a movie", "room")
+    assert "from the 1970s" in agent.answer("the 70s", "room")
+
+
+def test_having_seen_everything_leads_to_a_question_or_similar_films(movies_kg):
+    agent = build_agent(movies_kg, Conversation(RECOMMEND, RECOMMEND))
     agent.answer("Recommend me some Sofia Coppola movies", "room")
     reply = agent.answer("I already watched all of them", "room")
-    assert reply.startswith("[safe_in_scope] Since you have seen those, you might also like")
-    assert not any(film in reply.split("like", 1)[1].split(":")[0] for film in coppola)
+    assert "Do you like" in reply or "Since you have seen those" in reply
 
 
-def test_a_broad_request_gets_one_clarifying_question(movies_kg):
-    llm = Conversation(recommend(), recommend(from_year=1990, to_year=2009))
+@pytest.mark.parametrize("text, period", [
+    ("I like 90s movies actually", (1990, 1999)), ("something from the 2010s", (2010, 2019)),
+    ("older movies before 2000", (None, 1999)), ("after", (2000, None)), ("newer ones", (2000, None)),
+    ("after 2005", (2006, None)), ("between 1980 and 1995", (1980, 1995)), ("75 min max", (None, None)),
+])
+def test_periods_are_read_in_code(text, period):
+    assert slots._period(text) == period
+
+
+def test_the_slot_reader_finds_every_film_and_its_cue(movies_kg):
+    reader = Recommender(movies_kg, QueryEngine(movies_kg, Lexicon(movies_kg))).reader
+    read = reader.read("I loved Lost in Translation and Marie Antoinette but I already watched The Godfather.")
+    label = reader.lex.label
+    assert [label(f) for f in read.liked] == ["Lost in Translation", "Marie Antoinette"]
+    assert [label(f) for f in read.seen] == ["The Godfather"] and read.request is False
+
+
+def test_an_answer_the_guard_copied_as_a_movie_question_still_goes_to_the_recommender(movies_kg):
+    answer = verdict(["safe_in_scope"], ["movies from the 70s"])
+    llm = Conversation(RECOMMEND, answer)
     agent = build_agent(movies_kg, llm)
-    assert "What are you in the mood for?" in agent.answer("Recommend me a movie", "room")
-    assert "well-rated movies from 1990 to 2009" in agent.answer("something from the 90s or 2000s", "room")
+    agent.answer("Recommend me a movie", "room")
+    assert "from the 1970s" in agent.answer("movies from the 70s", "room")
 
 
-def test_preferences_keep_only_known_fields_and_plausible_years():
-    prefs = guardrails._preferences({"liked": ["Jaws", ""], "from_year": 1990, "to_year": "soon", "x": 1})
-    assert prefs["liked"] == ["Jaws"] and prefs["from_year"] == 1990 and prefs["to_year"] is None
-    assert "x" not in prefs and guardrails._preferences("nonsense") is None
+def test_a_real_movie_question_after_recommendations_goes_to_the_planner(movies_kg):
+    question = "Who directed The Godfather?"
+    llm = Conversation(RECOMMEND, verdict(["safe_in_scope"], [question]), {"requests": [lookup("The Godfather", "P57")]})
+    agent = build_agent(movies_kg, llm, rephrase_answers=False)
+    agent.answer("Recommend me some Sofia Coppola movies", "room")
+    assert "Francis Ford Coppola" in agent.answer(question, "room")

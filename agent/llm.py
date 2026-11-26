@@ -59,6 +59,12 @@ class LLM:
             raise call.error
         return call.reply
 
+    def warm_up(self, messages: List[Dict[str, str]]) -> None:
+        """One generation at startup: CUDA kernels and memory are set up before the first user waits."""
+        start = time.monotonic()
+        self.chat(messages, max_new_tokens=8)
+        print(f"LLM warm-up done in {time.monotonic() - start:.1f} s", flush=True)
+
     def _serve(self) -> None:
         while True:
             calls = [self._calls.get()]

@@ -59,7 +59,8 @@ def no_property() -> str:
 
 
 def capabilities() -> str:
-    return "Hi! I can answer questions about movies, e.g. who directed or starred in a film, or when it came out."
+    return ("Hi! I can answer questions about movies, e.g. who directed or starred in a film, and recommend movies "
+            "you might like.")
 
 
 def not_understood() -> str:

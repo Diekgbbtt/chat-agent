@@ -5,13 +5,15 @@ import logging
 import re
 
 from agent import nlg
-from agent.guardrails import HISTORY, SAFE, Guardrails
+from agent.guardrails import HISTORY, SAFE, Guardrails, _messages as guard_messages
 from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
 from agent.recommend import Recommender
 from agent.rephrase import rephrase
 
 log = logging.getLogger("agent.guarded")
+QUESTION = re.compile(r"\?|^\W*(who|whom|what|when|where|which|how|did|does|do|is|isn'?t|was|were|are)\b",
+                      re.IGNORECASE)
 
 
 class GuardedHandler:
@@ -24,6 +26,8 @@ class GuardedHandler:
         self.planner = Planner(llm, self.engine)
         self.recommender = Recommender(kg, self.engine, ratings_path)
         self.rephrase_answers = rephrase_answers
+        if hasattr(llm, "warm_up"):
+            llm.warm_up(guard_messages("Hello!"))  # the first generation is slow: not on a user's time
 
     def can_handle(self, text: str, session) -> bool:
         return True
@@ -43,12 +47,19 @@ class GuardedHandler:
             return nlg.not_understood()
         trace.add("labels", verdict.labels)
         trace.add("movie_questions", verdict.movie_questions)
-        log.info("Room [%s] labels=%s questions=%s recommendation=%s", session.id, verdict.labels,
-                 verdict.movie_questions, verdict.recommendation)
+        recommend = SAFE in verdict.labels and (verdict.intent == "recommend" or (
+            self.recommender.wanted(text, session) and not (verdict.movie_questions and QUESTION.search(text))))
+        if recommend and not QUESTION.search(text):
+            verdict.movie_questions = []  # "older movies before 2000" answers the bot; it is no movie question
+        session.state["rec_active"] = recommend
+        log.info("Room [%s] labels=%s intent=%s questions=%s", session.id, verdict.labels, verdict.intent,
+                 verdict.movie_questions)
 
         parts = [self._answer(question, session, trace) for question in verdict.movie_questions]
-        if verdict.recommendation is not None:
-            parts.append(self.recommender.reply(verdict.recommendation, session, text))
+        if recommend:
+            parts.append(self.recommender.reply(text, session))
+            log.info("Room [%s] recommendation state=%s", session.id,
+                     {k: v for k, v in session.state["rec"].items() if v})
         if verdict.reply and (verdict.labels != [SAFE] or not parts):
             parts.append(verdict.reply)
         elif not parts:
