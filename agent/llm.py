@@ -42,7 +42,12 @@ class LLM:
                                                                  bnb_4bit_compute_dtype=torch.float16)}
         else:  # Nuvolos T4: fp16 (the T4 has no bf16)
             options = {"dtype": torch.float16 if torch.cuda.is_available() else torch.float32}
-        self.model = AutoModelForCausalLM.from_pretrained(name, device_map="auto", **options)
+        device_map = "auto"
+        if not torch.cuda.is_available() and torch.backends.mps.is_available():
+            # accelerate under-estimates free unified memory on macOS and would
+            # offload modules to the CPU, which 4-bit bitsandbytes forbids
+            device_map = {"": "mps"}
+        self.model = AutoModelForCausalLM.from_pretrained(name, device_map=device_map, **options)
         self.max_batch = max_batch
         self._calls: "queue.Queue[_Call]" = queue.Queue()
         threading.Thread(target=self._serve, name="llm", daemon=True).start()
