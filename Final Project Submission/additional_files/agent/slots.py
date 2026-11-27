@@ -1,0 +1,252 @@
+"""Stage 4 NLU: the slots of a recommendation message, read in code from the graph's own names.
+
+Films and people are the longest capitalised runs of words that are graph labels (several per message,
+"The Witch, The Babadook, and Get Out"), else a close label for typos ("Ghandi"). Genres, periods and cues
+("already watched", "didn't like", "them", "she") come from word patterns.
+"""
+
+import logging
+import re
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from typing import List, Optional
+
+from rapidfuzz import process
+from rapidfuzz.distance import Indel
+
+from agent.parser import STOPWORDS
+
+log = logging.getLogger("agent.slots")
+
+TOKEN = re.compile(r"[\w'’&:.!?-]+")
+MAX_WORDS = 10
+FUZZY_CUTOFF = 0.8
+REQUEST = re.compile(r"\b(re+c+o+m+e*n+d\w*|suggest\w*|what (else|other)|similar|(should|could|can) i watch|"
+                     r"to watch|any (ideas|tips))\b", re.IGNORECASE)
+SEEN = re.compile(r"\b(already|have|'ve|has)\s+(\w+\s+)?(watched|seen|saw)\b|"
+                  r"\b(seen|watched|saw)\s+(them|it|those|these|all|both|that)\b", re.IGNORECASE)
+DISLIKE = re.compile(r"\b(didn'?t|did not|don'?t|do not|never|not)\s+(really\s+)?(like|enjoy|love|want)\b|"
+                     r"\b(hated?|disliked?|boring|without|except|not a fan)\b", re.IGNORECASE)
+BACK = re.compile(r"\b(them|it|those|these|both|that one)\b", re.IGNORECASE)  # the films just mentioned
+PERSON_PRONOUN = re.compile(r"\b(he|she|him|his|her|they)\b", re.IGNORECASE)
+YES = re.compile(r"^\W*(yes|yeah|yep|sure|ok|okay|i do(?! not)|sounds good|definitely|of course|absolutely)\b",
+                 re.IGNORECASE)
+NO = re.compile(r"^\W*(no|nope|nah|not really)\b", re.IGNORECASE)
+ANY = re.compile(r"\b(don'?t mind|do not mind|doesn'?t matter|does not matter|whatever|either|no preference|"
+                 r"don'?t care|anything)\b", re.IGNORECASE)
+LENGTH = re.compile(r"\b\d+\s*(min|mins|minutes|h|hours?)\b|\b(short|length|runtime|duration|long)\b",
+                    re.IGNORECASE)
+CLAUSE = re.compile(r"[.;!?]+(\s|$)|\bbut\b|\bhowever\b", re.IGNORECASE)
+PERSON_BEFORE = re.compile(r"\b(by|with|starring|featuring|actor|actress|director)\W*$", re.IGNORECASE)
+PERSON_AFTER = re.compile(r"^\W*(movies|films)\b", re.IGNORECASE)
+GENRE_SYNONYMS = {"cartoon": "animated", "animation": "animated", "anime": "animated", "scary": "horror",
+                  "sci-fi": "science fiction", "scifi": "science fiction", "romcom": "romantic comedy",
+                  "rom-com": "romantic comedy", "funny": "comedy", "kids": "children's", "romantic": "romance",
+                  "biopic": "biographical", "documentaries": "documentary"}
+NOT_GENRES = {"art", "epic", "trial", "short", "independent", "flashback", "silent", "speculative fiction"}
+
+DECADE = re.compile(r"\b'?(\d{2}|\d{4})'?s\b")
+AFTER = re.compile(r"\b(after|since|from|newer than|later than|post)\s+(\d{4})(?!s)\b", re.IGNORECASE)
+BEFORE = re.compile(r"\b(before|until|till|up to|older than|earlier than|pre)\s+(\d{4})(?!s)\b", re.IGNORECASE)
+BETWEEN = re.compile(r"\b(?:between|from)\s+(\d{4})\s*(?:and|to|-)\s*(\d{4})\b", re.IGNORECASE)
+IN_YEAR = re.compile(r"\bin\s+(\d{4})(?!s)\b", re.IGNORECASE)
+NEWER = re.compile(r"^\W*(after|newer|new|recent)\W*$|\b(newer|recent|modern|latest)\b", re.IGNORECASE)
+OLDER = re.compile(r"^\W*(before|older|old)\W*$|\b(older|old|classic|classics)\b", re.IGNORECASE)
+SPLIT_YEAR = 2000  # "newer movies (after 2000) or older movies (before 2000)?"
+
+
+@dataclass
+class Slots:
+    request: bool = False
+    liked: List[str] = field(default_factory=list)  # film Q-ids
+    seen: List[str] = field(default_factory=list)
+    disliked: List[str] = field(default_factory=list)
+    people: List[str] = field(default_factory=list)
+    genres: List[str] = field(default_factory=list)
+    from_year: Optional[int] = None
+    to_year: Optional[int] = None
+    seen_shown: bool = False  # "I already watched all of them"
+    disliked_shown: bool = False
+    person_pronoun: bool = False  # "the movies he worked on"
+    yes: bool = False
+    no: bool = False
+    any: bool = False  # "I don't mind"
+    length: bool = False  # a runtime wish: the graph has no runtimes
+
+    def has_wish(self) -> bool:
+        return bool(self.liked or self.people or self.genres or self.from_year or self.to_year)
+
+
+class SlotReader:
+    def __init__(self, lexicon, fuzzy_labels, genres: dict, first_film):
+        """`genres`: name ("horror") -> Q-id; `first_film`: the first film of a list of same-series films."""
+        self.lex = lexicon
+        self.fuzzy_labels = fuzzy_labels
+        self.first_film = first_film
+        self.series = defaultdict(list)  # "star wars" -> the films titled "Star Wars: ..."
+        for label, ids in lexicon.lbl2ent.items():
+            if ":" in label:
+                self.series[label.split(":")[0].strip()] += [q for q in ids if lexicon.is_film(q)]
+        names = {name: q for name, q in genres.items() if name not in NOT_GENRES}
+        names.update({word: genres[name] for word, name in GENRE_SYNONYMS.items() if name in genres})
+        self.genres = names
+        alternatives = sorted(names, key=len, reverse=True)
+        self.genre_pattern = re.compile(r"\b(" + "|".join(map(re.escape, alternatives)) + r")(s|es)?\b",
+                                        re.IGNORECASE)
+
+    def read(self, text: str) -> Slots:
+        text = text.replace("’", "'").strip()
+        slots = Slots(request=bool(REQUEST.search(text)))
+        names = self._names(text)
+        clauses = self._clauses(text, names)
+        for (start, end, film, person), cue in zip(names, clauses["cues"]):
+            if person:
+                if cue != "disliked":  # "I have seen Fargo, recommend me something with Tom Hanks"
+                    slots.people.append(person)
+            else:
+                getattr(slots, cue).append(film)
+        slots.seen_shown, slots.disliked_shown = clauses["seen_back"], clauses["disliked_back"]
+        if slots.seen_shown and slots.disliked_shown:
+            slots.disliked_shown = False  # "seen them all" counts; a dislike "of them" is the same exclusion
+        taken = [(start, end) for start, end, *_ in names]
+        for match in self.genre_pattern.finditer(text):
+            if not any(a <= match.start() < b for a, b in taken):
+                slots.genres.append(self.genres[match.group(1).lower()])
+        slots.genres = list(dict.fromkeys(slots.genres))
+        slots.from_year, slots.to_year = _period(text)
+        slots.person_pronoun = bool(PERSON_PRONOUN.search(text)) and not names
+        slots.yes, slots.no = bool(YES.search(text)), bool(NO.search(text))
+        slots.any, slots.length = bool(ANY.search(text)), bool(LENGTH.search(text))
+        log.debug("slots: %s", {k: v for k, v in asdict(slots).items() if v})
+        return slots
+
+    # --- names ----------------------------------------------------------------
+
+    def _names(self, text: str):
+        """(start, end, film or None, person or None) for each name, in text order."""
+        words = [(m.start(), m.end()) for m in TOKEN.finditer(text)]
+        found, taken = [], set()
+        for n in range(min(len(words), MAX_WORDS), 0, -1):
+            for i in range(len(words) - n + 1):
+                if taken & set(range(i, i + n)):
+                    continue
+                start, end = words[i][0], words[i + n - 1][1]
+                phrase = text[start:end].rstrip("?.!,:;'")
+                if not self._plausible(text, words, i, phrase):
+                    continue
+                entity = self._entity(text, start, start + len(phrase), phrase.lower())
+                if entity:
+                    found.append((start, start + len(phrase)) + entity)
+                    taken |= set(range(i, i + n))
+        for i, j in self._runs(text, words, taken):  # typos: "Ghandi"
+            word = lambda k: text[words[k][0]:words[k][1]]
+            while j > i and (word(j).lower() in STOPWORDS or word(j) == "I"):
+                j -= 1  # "Ghandi and I" -> "Ghandi"
+            start, end = words[i][0], words[j][1]
+            phrase = text[start:end].rstrip("?.!,:;'")
+            if len(phrase) < 5:
+                continue
+            match = process.extractOne(phrase.lower(), self.fuzzy_labels, scorer=Indel.normalized_similarity,
+                                       score_cutoff=FUZZY_CUTOFF)
+            entity = match and self._entity(text, start, start + len(phrase), match[0])
+            if entity:
+                found.append((start, start + len(phrase)) + entity)
+        return sorted(found)
+
+    def _entity(self, text: str, start: int, end: int, label: str):
+        ids = self.lex.lbl2ent.get(label, [])
+        films = [q for q in ids if self.lex.is_film(q)] or self.series.get(label, [])
+        people = [q for q in ids if self.lex.is_human(q)]
+        if not (films or people):
+            return None
+        film = self.first_film(films) if films else None
+        person = people[0] if people else None
+        if film and person:  # "Marie Antoinette": a person only after "by"/"with" or before "movies"
+            if PERSON_BEFORE.search(text[:start]) or PERSON_AFTER.search(text[end:]):
+                return None, person
+            return film, None
+        return film, person
+
+    @staticmethod
+    def _plausible(text: str, words, i: int, phrase: str) -> bool:
+        """A title or name: its content words are capitalised; "I", "Can" and sentence starts alone are not."""
+        tokens = phrase.split()
+        if not tokens or len(phrase) < 3:
+            return False
+        content = [t for t in tokens if t.lower().strip("?!.,:;'") not in STOPWORDS]
+        if not content or not all(t[0].isupper() or t[0].isdigit() for t in content):
+            return False
+        if not (tokens[0][0].isupper() or tokens[0][0].isdigit()):
+            return False
+        capitals = sum(1 for t in content if t != "I")
+        initial = text[:words[i][0]].rstrip()[-1:] in ("", ".", "!", "?")
+        return capitals >= (2 if initial else 1)
+
+    def _runs(self, text: str, words, taken):
+        """Maximal runs of capitalised words that are not already a name."""
+        i = 0
+        while i < len(words):
+            j = i
+            while j < len(words) and j not in taken and self._plausible(text, words, i, text[words[i][0]:words[j][1]]):
+                j += 1
+            if j > i:
+                yield i, j - 1
+            i = j + 1 if j == i else j
+
+    # --- cues -----------------------------------------------------------------
+
+    @staticmethod
+    def _clauses(text: str, names):
+        """The cue of each name's clause ("liked", "seen" or "disliked"); whether a clause without names that
+        says "them/it" refers back to the films of the clause before, or else to the bot's suggestions."""
+        cuts = [0] + [m.end() for m in CLAUSE.finditer(text)
+                      if not any(a <= m.start() < b for a, b, *_ in names)] + [len(text) + 1]
+        clauses = [text[a:b] for a, b in zip(cuts, cuts[1:])]
+        cue_of = lambda c: "disliked" if DISLIKE.search(c) else "seen" if SEEN.search(c) else "liked"
+        clause_of = lambda pos: next(k for k in range(len(cuts) - 1) if cuts[k] <= pos < cuts[k + 1])
+        cues = [cue_of(clauses[clause_of(start)]) for start, *_ in names]
+        result = {"cues": cues, "seen_back": False, "disliked_back": False}
+        for k, clause in enumerate(clauses):
+            if any(clause_of(start) == k for start, *_ in names) or cue_of(clause) == "liked":
+                continue
+            if not BACK.search(clause) and not SEEN.search(clause):
+                continue
+            earlier = [n for n, (start, *_) in enumerate(names) if clause_of(start) == k - 1]
+            if earlier:  # "I already watched Nosferatu the Vampyre but I didn't like it."
+                for n in earlier:
+                    cues[n] = cue_of(clause) if cue_of(clause) == "disliked" else cues[n]
+            else:
+                result[cue_of(clause) + "_back"] = True
+        return result
+
+
+def _period(text: str):
+    """(from_year, to_year) of the period the message asks for; None for an open end."""
+    match = BETWEEN.search(text)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    for match in DECADE.finditer(text):
+        value = int(match.group(1))
+        if value % 10:
+            continue
+        start = value if value > 99 else (1900 + value if value >= 30 else 2000 + value)
+        if 1880 <= start <= 2090:
+            return start, start + 9
+    after, before = AFTER.search(text), BEFORE.search(text)
+    start = end = None
+    if after:
+        year = int(after.group(2))
+        start = year + 1 if after.group(1).lower() in ("after", "newer than", "later than", "post") else year
+    if before:
+        year = int(before.group(2))
+        end = year - 1 if before.group(1).lower() in ("before", "older than", "earlier than", "pre") else year
+    if start or end:
+        return start, end
+    match = IN_YEAR.search(text)
+    if match:
+        return int(match.group(1)), int(match.group(1))
+    if NEWER.search(text):
+        return SPLIT_YEAR, None
+    if OLDER.search(text):
+        return None, SPLIT_YEAR - 1
+    return None, None
