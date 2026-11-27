@@ -43,6 +43,8 @@ def main(argv=None) -> None:
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.debug else logging.WARNING)
+    if args.debug:
+        logging.getLogger("agent").setLevel(logging.DEBUG)  # the instrumented pipeline, in full
 
     agent = load_agent()
     if args.question:

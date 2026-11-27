@@ -5,15 +5,18 @@ Films and people are the longest capitalised runs of words that are graph labels
 ("already watched", "didn't like", "them", "she") come from word patterns.
 """
 
+import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import List, Optional
 
 from rapidfuzz import process
 from rapidfuzz.distance import Indel
 
 from agent.parser import STOPWORDS
+
+log = logging.getLogger("agent.slots")
 
 TOKEN = re.compile(r"[\w'’&:.!?-]+")
 MAX_WORDS = 10
@@ -114,6 +117,7 @@ class SlotReader:
         slots.person_pronoun = bool(PERSON_PRONOUN.search(text)) and not names
         slots.yes, slots.no = bool(YES.search(text)), bool(NO.search(text))
         slots.any, slots.length = bool(ANY.search(text)), bool(LENGTH.search(text))
+        log.debug("slots: %s", {k: v for k, v in asdict(slots).items() if v})
         return slots
 
     # --- names ----------------------------------------------------------------

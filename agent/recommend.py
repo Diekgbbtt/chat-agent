@@ -6,15 +6,22 @@ recommend from liked films (shared features, rarer ones weigh more: a costume de
 """
 
 import csv
+import logging
 import math
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, TYPE_CHECKING
 
 from agent import nlg
 from agent.lexicon import WDT, qid
 from agent.query import QueryEngine
 from agent.slots import SlotReader
+
+if TYPE_CHECKING:
+    from agent.core import Trace  # noqa: F401  duck-typed at runtime to avoid an import cycle
+
+log = logging.getLogger("agent.recommend")
 
 ANIMATED = "Q202866"  # most animated films are typed "animated film", not "film"
 FILM = f"VALUES ?type {{ wd:Q11424 wd:{ANIMATED} }} ?f wdt:P31 ?type ."
@@ -86,11 +93,15 @@ class Recommender:
 
     # --- dialogue state tracking ----------------------------------------------
 
-    def reply(self, text: str, session) -> str:
+    def reply(self, text: str, session, trace: "Optional[Trace]" = None) -> str:
         slots = self.reader.read(text)
+        if trace is not None:
+            trace.add("slots", {k: v for k, v in asdict(slots).items() if v})
         state = self._update(session.state.get("rec") or _fresh(), slots)
         session.state["rec"] = state
-        reply = self._policy(state, slots)
+        if trace is not None:
+            trace.add("rec_state", {k: v for k, v in state.items() if v})
+        reply = self._policy(state, slots, trace)
         return f"{NO_LENGTH} {reply}" if slots.length else reply
 
     @staticmethod
@@ -124,23 +135,42 @@ class Recommender:
 
     # --- dialogue policy ------------------------------------------------------
 
-    def _policy(self, state: dict, slots) -> str:
+    def _policy(self, state: dict, slots, trace: "Optional[Trace]" = None) -> str:
         excluded = set(state["seen"]) | set(state["disliked"])
+        log.debug("policy: liked=%d constraints=%s seen=%d asked=%s pending=%s",
+                  len(state["liked"]), self._has_constraints(state), len(state["seen"]), state["asked"],
+                  state["pending"])
         if state["liked"]:
-            films, reasons = self._similar(state["liked"], state, excluded)
+            log.debug("policy branch: %d liked film(s) -> _similar", len(state["liked"]))
+            if trace is not None:
+                trace.add("policy", f"liked={len(state['liked'])} -> _similar")
+            films, reasons = self._similar(state["liked"], state, excluded, trace)
             if films:
                 return self._show(state, films, f"You might like {{}}. Like the movies you mentioned, {reasons}.")
             return "Sorry, I couldn't find a similar movie in my knowledge graph. " + self._ask(state)
         if not self._has_constraints(state):
-            return self._ask(state) if not state["seen"] else self._after_seen(state, excluded)
+            branch = "_after_seen" if state["seen"] else "_ask"
+            log.debug("policy branch: no constraints, seen=%d -> %s", len(state["seen"]), branch)
+            if trace is not None:
+                trace.add("policy", f"no constraints, seen={len(state['seen'])} -> {branch}")
+            return self._ask(state) if not state["seen"] else self._after_seen(state, excluded, trace)
         matching = [q for q in self._matching(state) if q not in excluded]
+        log.debug("policy: %d film(s) match the constraints", len(matching))
         if len(matching) > BROAD and not state["asked"]:
+            log.debug("policy branch: %d matches > BROAD=%d and not asked yet -> _ask", len(matching), BROAD)
+            if trace is not None:
+                trace.add("policy", f"{len(matching)} matches > {BROAD} -> _ask")
             return self._ask(state)
         best = self._best(matching, limit=SHOW_ALL if len(matching) <= SHOW_ALL else SHOWN)
+        log.debug("policy branch: %d matches -> _best by rating", len(matching))
+        if trace is not None:
+            trace.add("policy", f"{len(matching)} matches -> _best")
+            trace.add("candidates", self._views(best))
         if best:
             return self._show(state, best, f"Here are some well-rated {self._describe(state)}: {{}}.")
         if state["seen"]:
-            return self._after_seen(state, excluded)
+            log.debug("policy branch: no best left, seen=%d -> _after_seen", len(state["seen"]))
+            return self._after_seen(state, excluded, trace)
         return f"Sorry, I couldn't find any {self._describe(state)} in my knowledge graph. " + self._ask(state)
 
     def _show(self, state: dict, films: List[str], template: str) -> str:
@@ -160,20 +190,34 @@ class Recommender:
                 return QUESTIONS[slot]
         return "Could you tell me a bit more about what you would like?"
 
-    def _after_seen(self, state: dict, excluded: set) -> str:
+    def _after_seen(self, state: dict, excluded: set, trace: "Optional[Trace]" = None) -> str:
         """The user has seen every match: suggest someone who is in most of them, or more like them."""
         seen = [f for f in state["seen"] if f not in state["disliked"]]
+        log.debug("after_seen: %d seen film(s) (not disliked)", len(seen))
         cast = Counter(p for film in seen for p in self._values(film, "P161")
                        if p not in state["people"] and p in self.lex.ent2lbl)
         if cast and cast.most_common(1)[0][1] >= 2 and not state["declined"]:
             person = cast.most_common(1)[0][0]
+            log.debug("after_seen: most common cast member: %s (in %d)", self.lex.label(person),
+                      cast.most_common(1)[0][1])
             state["pending"], state["topic"] = ("confirm", person), person
             return (f"Then you know them all! Many of those movies star {self.lex.label(person)}. "
                     f"Do you like {self.lex.label(person)}?")
-        films, reasons = self._similar(seen, dict(state, people=[]), excluded) if seen else ([], "")
+        films, reasons = self._similar(seen, dict(state, people=[]), excluded, trace) if seen else ([], "")
         if films:
             return self._show(state, films, f"Since you have seen those, you might like {{}}: {reasons}.")
         return "Sorry, I have no other movie for that in my knowledge graph. " + self._ask(state)
+
+    def _views(self, films: List[str], scores: Optional[Dict[str, float]] = None) -> list:
+        """(name, score, rating) rows for logs and traces; without scores, rating only."""
+        if scores is None:
+            return [(self.lex.label(q), round(self.rating.get(q, 0.0), 2)) for q in films]
+        return [(self.lex.label(q), round(scores.get(q, 0.0), 2), round(self.rating.get(q, 0.0), 2))
+                for q in films]
+
+    def _feature_label(self, feature) -> str:
+        prop, value = feature
+        return "decade " + value if prop == "decade" else self.lex.label(value)
 
     # --- the graph --------------------------------------------------------------
 
@@ -235,7 +279,7 @@ class Recommender:
             self._df[feature] = len(self._films_with(feature)) or 1
         return shared * math.log(self.films / self._df[feature])
 
-    def _similar(self, liked: List[str], state: dict, excluded: set):
+    def _similar(self, liked: List[str], state: dict, excluded: set, trace: "Optional[Trace]" = None):
         """Films sharing the liked films' common features, and the reason in words."""
         liked = list(dict.fromkeys(liked))
         counts = Counter(f for film in liked for f in self._features(film))
@@ -243,7 +287,10 @@ class Recommender:
         common = common or dict(counts)
         weights = {f: self._weight(f, c) for f, c in common.items()}
         top = sorted(weights, key=weights.get, reverse=True)[:SCORED]
+        log.debug("similar: top weights: %s", [(self._feature_label(f), round(weights[f], 2)) for f in top[:8]])
         hard = self._hard(liked, counts)  # what all of them are: "2010s horror films"
+        if hard:
+            log.debug("similar: hard filters: %s", [self._feature_label(f) for f in hard])
         holders = {f: self._films_with(f) for f in top + hard}
         candidates = set().union(*(holders[f] for f in top[:FETCH])) if top else set()
         for feature in hard:
@@ -254,6 +301,11 @@ class Recommender:
         candidates -= excluded | set(liked)
         scores = {c: sum(weights[f] for f in top if c in holders[f]) for c in candidates}
         best = self._best(candidates, scores)
+        ranked = self._best(candidates, scores, limit=8)
+        log.debug("similar: %d candidate(s); top (name, score, rating): %s", len(candidates),
+                  self._views(ranked, scores))
+        if trace is not None:
+            trace.add("candidates", self._views(ranked))
         if not best:
             return [], ""
         shared = [f for f in top if f not in hard and f[0] not in WEAK
