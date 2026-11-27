@@ -4,6 +4,7 @@ Calls from different chatrooms that arrive together are generated in one batch, 
 little more than one. A call whose reply deadline has passed is dropped instead of computed.
 """
 
+import logging
 import queue
 import threading
 import time
@@ -14,6 +15,8 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 from agent.deadline import DEADLINE
+
+log = logging.getLogger("agent.llm")
 
 BATCH_WAIT_S = 0.05  # how long the first call waits for others to join its batch
 
@@ -84,10 +87,13 @@ class LLM:
                 else:
                     live.append(call)
             if live:
+                log.debug("llm batch: %d call(s), %d expired dropped", len(live), len(calls) - len(live))
                 self._generate(live)
 
     def _generate(self, calls: List[_Call]) -> None:
         try:
+            for call in calls:
+                log.debug("llm prompt: %s", call.prompt)
             inputs = self.tok([c.prompt for c in calls], return_tensors="pt", padding=True,
                               add_special_tokens=False).to(self.model.device)
             with torch.inference_mode():
@@ -96,6 +102,7 @@ class LLM:
             start = inputs["input_ids"].shape[1]
             for call, row in zip(calls, output):
                 call.reply = self.tok.decode(row[start:start + call.max_new_tokens], skip_special_tokens=True).strip()
+                log.debug("llm completion: %s", call.reply)
         except Exception as e:  # noqa: BLE001 - every waiting caller gets the error
             for call in calls:
                 call.error = e

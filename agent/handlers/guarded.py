@@ -57,7 +57,7 @@ class GuardedHandler:
 
         parts = [self._answer(question, session, trace) for question in verdict.movie_questions]
         if recommend:
-            parts.append(self.recommender.reply(text, session))
+            parts.append(self.recommender.reply(text, session, trace))
             log.info("Room [%s] recommendation state=%s", session.id,
                      {k: v for k, v in session.state["rec"].items() if v})
         if verdict.reply and (verdict.labels != [SAFE] or not parts):
