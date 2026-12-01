@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, TYPE_CHECKING
 from agent import nlg
 from agent.lexicon import WDT, qid
 from agent.query import QueryEngine
-from agent.slots import PERSON_PRONOUN, SlotReader
+from agent.slots import NO, YES, SlotReader, rec_anaphora
 
 if TYPE_CHECKING:
     from agent.core import Trace  # noqa: F401  duck-typed at runtime to avoid an import cycle
@@ -38,6 +38,8 @@ BROAD = 50  # more matches than this without liked films: ask one clarifying que
 YEAR = "xsd:integer(SUBSTR(STR(?d), 1, 4))"
 HARD_FROM = 3  # liked films from which their common decade and genre become filters
 WEAK = ("P364", "P495")  # true of so many films that they explain little: language, country
+IDLE, ELICIT, PROPOSE = "idle", "elicit", "propose"  # dialogue phases: the distinction is
+# reserved for follow-up policy; today only "not idle" routes follow-ups back to the reader
 REASONS = {"P57": "are directed by {}", "P58": "are written by {}", "P161": "star {}", "P86": "have music by {}",
            "P2515": "have costumes by {}", "P344": "are shot by {}", "P1040": "are edited by {}",
            "P272": "are produced by {}", "P136": "are {}s", "P495": "come from {}", "P179": "belong to {}",
@@ -48,7 +50,6 @@ QUESTIONS = {"period": "Do you prefer newer movies (after 2000) or older movies 
              "genre": "Is there a genre you would like, for example drama, comedy or horror?",
              "person": "Do you have a favourite actor or director?"}
 NO_LENGTH = "I can't pick movies by length, because my knowledge graph has no running times."
-REC_CUE = re.compile(r"\b(?:more|else|other|ones|another|similar|like|watch|movies?|films?)\b", re.IGNORECASE)
 
 
 def _only(slots, pending) -> bool:
@@ -56,9 +57,6 @@ def _only(slots, pending) -> bool:
     given = {"period": bool(slots.from_year or slots.to_year), "genre": bool(slots.genres),
              "person": bool(slots.people), "liked": bool(slots.liked)}
     return pending == "any" or (pending in given and given[pending] and sum(given.values()) == 1)
-
-
-IDLE, ELICIT, PROPOSE = "idle", "elicit", "propose"  # dialogue phases: awaiting an answer / showing films
 
 
 def _fresh() -> dict:
@@ -96,14 +94,22 @@ class Recommender:
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
                      or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
                      or slots.not_people or slots.not_genres or slots.excluded_decades)
-        active = (session.state.get("rec") or {}).get("phase", "idle") != IDLE
+        active = (session.state.get("rec") or {}).get("phase", IDLE) != IDLE
         return slots.request or bool(active and follow_up)
 
     def rec_anaphora(self, text: str) -> bool:
-        """A person pronoun with a recommendation-flavored cue: the follow-up phrasing a guard
-        may copy as a movie question, but which only the recommender can resolve ("anything
-        else by him?"). A bare pronoun without the cue ("did he win awards?") stays factual."""
-        return bool(PERSON_PRONOUN.search(text)) and bool(REC_CUE.search(text))
+        return rec_anaphora(text)
+
+    def answers_confirm(self, state: dict, text: str) -> bool:
+        """Whether the message answers the bot's open confirm question ("Do you like X?" ->
+        "yes, but who directed Y?" answers AND asks; both paths must run)."""
+        pending = state.get("pending")
+        return isinstance(pending, tuple) and bool(YES.search(text) or NO.search(text))
+
+    def has_names(self, text: str) -> bool:
+        """Whether the text names a film or person the graph knows (used to tell a real
+        movie question from a bare clarification answer)."""
+        return bool(self.reader._names(text))
 
     # --- dialogue state tracking ----------------------------------------------
 
@@ -143,7 +149,7 @@ class Recommender:
             state["people"] = slots.people
         elif slots.person_pronoun and state["topic"] and not slots.has_wish():
             state["people"] = [state["topic"]]  # "the movies he worked on": that person's other films
-            state["seen"] += state["liked"] + state["shown"]  # the proposals were seen; name new ones
+            state["seen"] = list(dict.fromkeys(state["seen"] + state["liked"] + state["shown"]))
             state["liked"] = []
         if slots.genres:
             state["genres"] = slots.genres

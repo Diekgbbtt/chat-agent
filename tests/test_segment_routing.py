@@ -100,3 +100,27 @@ def test_the_veto_still_blocks_a_pure_question(guarded, movies_kg):
     guarded.handle("Did he win any awards for those?", session, trace)
     steps = {step for step, _ in trace.steps}
     assert "requests" in steps and "rec_state" not in steps
+
+
+@pytest.mark.parametrize("text, copied, pending, expect_planner, expect_rec", [
+    ("I already saw Oldboy too, anything else by him?", ["anything else by him?"], None, False, True),  # #19
+    ("What movies won the Academy Award for Best Picture in the 2000s? I'd like to watch one",
+     ["What movies won the Academy Award for Best Picture in the 2000s?"], None, True, True),  # #45
+    ("Did he win any awards for those?", ["Did he win any awards for those?"], None, True, False),  # #9
+    ("yes, but who directed The Handmaiden?", ["who directed The Handmaiden?"], ("confirm", "Q2263"),
+     True, True),  # a real question survives a pending confirm
+    ("older, from the 80s?", ["from the 80s?"], "period", False, True),  # a clarify answer, not a question
+    ("Who directed Lost in Translation?", ["Who directed Lost in Translation?"], "any", True, False),  # C1
+    ("How many movies did he direct?", ["How many movies did he direct?"], None, True, False),  # C1
+])
+def test_the_routing_table(guarded, movies_kg, text, copied, pending, expect_planner, expect_rec):
+    v = {"labels": ["safe_in_scope"], "movie_questions": list(copied), "intent": "question", "reply": ""}
+    rewire(guarded, v, PLAN_LOOKUP)
+    session = Session("room")
+    session.state["rec"] = dict(_fresh(), people=["Q315484"], phase="propose", shown=["Q20444585"],
+                                topic="Q315484", pending=pending)
+    trace = Trace()
+    guarded.handle(text, session, trace)
+    steps = {step for step, _ in trace.steps}
+    assert ("requests" in steps) == expect_planner, f"planner routing wrong for {text!r}"
+    assert ("rec_state" in steps) == expect_rec, f"recommender routing wrong for {text!r}"
