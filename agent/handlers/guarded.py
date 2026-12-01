@@ -17,6 +17,9 @@ log = logging.getLogger("agent.guarded")
 QUESTION = re.compile(r"\?|^\W*(who|whom|what|when|where|which|how|did|does|do|is|isn'?t|was|were|are)\b",
                       re.IGNORECASE)
 # a date, a comparison or a ranking needs the planner; the Stage 2 parser answers plain single-fact questions
+OTHER_MEDIA = re.compile(r"\b(novels?|books?|songs?|albums?|podcasts?|video ?games?|board ?games?|recipes?|restaurants?|"
+                         r"tv shows?|tv series)\b", re.IGNORECASE)
+MOVIE_WORD = re.compile(r"\b(movies?|films?|cinema)\b", re.IGNORECASE)
 NOT_SIMPLE = re.compile(r"\b(after|before|since|until|between|than|first|last|top)\b|\d{4}", re.IGNORECASE)
 
 
@@ -72,6 +75,12 @@ class GuardedHandler:
         # novel") is only one if the guard itself says so
         recommend = verdict.intent == "recommend" or (
             "out_of_scope" not in verdict.labels and self.recommender.wanted(text, session) and not veto)
+        opinion = self.recommender.reader.read(text).opinion  # "do you recommend The Godfather?"
+        if opinion:
+            recommend, verdict.movie_questions = True, []
+        other_media = bool(OTHER_MEDIA.search(text)) and not MOVIE_WORD.search(text)
+        if other_media:  # "recommend me a crime novel": not a movie request, whatever the guard says
+            recommend = False
         if recommend and SAFE not in verdict.labels:
             verdict.labels.insert(0, SAFE)
         # the copied questions survive when they are real questions (they name something the
@@ -88,8 +97,13 @@ class GuardedHandler:
             parts.append(self.recommender.reply(text, session, trace))
             log.info("Room [%s] recommendation state=%s", session.id,
                      {k: v for k, v in session.state["rec"].items() if v})
-        if verdict.reply and (verdict.labels != [SAFE] or not parts):
+        if parts and set(verdict.labels) <= {SAFE, "toxic"}:
+            if "toxic" in verdict.labels:  # the answer stands; the guard's own words would contradict it
+                parts.append(nlg.keep_friendly())
+        elif verdict.reply and (verdict.labels != [SAFE] or not parts):
             parts.append(verdict.reply)
+        elif other_media:
+            parts.append(nlg.only_movies())
         elif not parts:
             parts.append(nlg.capabilities())  # small talk the guard left without a reply
         return " ".join(part for part in parts if part) or nlg.not_understood()  # labels only in the log

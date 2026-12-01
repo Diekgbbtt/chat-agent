@@ -38,7 +38,8 @@ SCORED = 12  # features used to score them
 BROAD = 50  # more matches than this without liked films: ask one clarifying question first
 YEAR = "xsd:integer(SUBSTR(STR(?d), 1, 4))"
 HARD_FROM = 3  # liked films from which their common decade and genre become filters
-WEAK = ("P364", "P495")  # true of so many films that they explain little: language, country
+WEAK = ("P364", "P495")
+STRONG = ["P57", "P58", "P161", "P86", "P2515", "P344", "P1040", "P272", "P179", "P144", "P921"]  # who and what  # true of so many films that they explain little: language, country
 IDLE, ELICIT, PROPOSE = "idle", "elicit", "propose"  # dialogue phases: the distinction is
 # reserved for follow-up policy; today only "not idle" routes follow-ups back to the reader
 REASONS = {"P57": "are directed by {}", "P58": "are written by {}", "P161": "star {}", "P86": "have music by {}",
@@ -47,7 +48,7 @@ REASONS = {"P57": "are directed by {}", "P58": "are written by {}", "P161": "sta
            "P921": "are about {}", "P144": "are based on {}", "P364": "are in {}", "decade": "are from the {}s"}
 OPEN_QUESTION = ("What are you in the mood for? Tell me a genre, an actor or director you like, a period, "
                  "or a few movies you enjoyed.")
-QUESTIONS = {"period": "Do you prefer newer movies (after 2000) or older movies (before 2000)?",
+QUESTIONS = {"period": "Do you prefer newer {} (after 2000) or older ones (before 2000)?",
              "genre": "Is there a genre you would like, for example drama, comedy or horror?",
              "person": "Do you have a favourite actor or director?"}
 NO_LENGTH = "I can't pick movies by length, because my knowledge graph has no running times."
@@ -198,12 +199,13 @@ class Recommender:
             log.debug("policy branch: %d liked film(s) -> _similar", len(state["liked"]))
             if trace is not None:
                 trace.add("policy", f"liked={len(state['liked'])} -> _similar")
-            films, reasons = self._similar(state["liked"], state, excluded, trace)
+            similar = self._like_one if len(state["liked"]) == 1 else self._similar
+            films, reasons = similar(state["liked"], state, excluded, trace)
             if not films and self._has_constraints(state):  # older wishes that this film doesn't fit: drop them
                 for key in ("genres", "people", "countries"):
                     state[key] = []
                 state["from_year"] = state["to_year"] = None
-                films, reasons = self._similar(state["liked"], state, excluded, trace)
+                films, reasons = similar(state["liked"], state, excluded, trace)
             if films and len(state["liked"]) == 1:
                 title = self.lex.label(state["liked"][0])
                 return self._show(state, films, f"If you like {title}, you might also like {{}}: {reasons}.")
@@ -261,7 +263,7 @@ class Recommender:
                              ("person", state["people"])):
             if not filled:
                 state["pending"] = slot
-                return QUESTIONS[slot]
+                return QUESTIONS[slot].format(self._describe(state))
         return "Could you tell me a bit more about what you would like?"
 
     def _after_seen(self, state: dict, excluded: set, trace: "Optional[Trace]" = None) -> str:
@@ -431,6 +433,48 @@ class Recommender:
                  for k, f in enumerate(reasons)]
         return best, " and ".join(texts)
 
+    def _like_one(self, liked: List[str], state: dict, excluded: set, trace=None):
+        """Films like one film: those sharing the most of its people, series and subjects, rarer ones weighing
+        more, so The Godfather Part II (Coppola, Puzo, Pacino, Rota, ...) beats a film sharing one bit actor."""
+        film = liked[0]
+        features = [f for f in self._features(film) if f[0] in STRONG]
+        if not features:
+            return self._similar(liked, state, excluded, trace)
+        pairs = " ".join(f"(wdt:{p} wd:{o})" for p, o in features)
+        rows = self.kg.query(f"SELECT ?f ?p ?o WHERE {{ VALUES (?p ?o) {{ {pairs} }} {FILM} ?f ?p ?o }}",
+                             max_rows=50_000).rows
+        holders = {}
+        for f, p, o in rows:
+            holders.setdefault((p.value[len(WDT):], qid(o.value)), set()).add(qid(f.value))
+        weights = {f: math.log(self.films / len(h)) for f, h in holders.items()}
+        shared = Counter()
+        scores = Counter()
+        for feature, films in holders.items():
+            for c in films:
+                shared[c] += 1
+                scores[c] += weights[feature]
+        candidates = set(scores) - excluded - {film}
+        if self._has_constraints(state):
+            candidates &= set(self._matching(state))
+        candidates = {c for c in candidates if shared[c] >= 2} or candidates  # more than one bit actor in common
+        best = self._best(candidates, dict(scores))
+        if trace is not None:
+            trace.add("candidates", self._views(best, dict(scores)))
+        if not best:
+            return [], ""
+        cover = {f: sum(c in holders[f] for c in best) for f in holders}
+        reasons = sorted((f for f in holders if cover[f] >= max(2, len(best) - 1) or len(best) == 1),
+                         key=lambda f: (cover[f], f[0] in ("P57", "P179", "P58"), weights[f]), reverse=True)[:2]
+        if not reasons:
+            return best, "they share people with it"
+        person = next(((p, v) for p, v in reasons if p in PEOPLE), None)
+        if person:
+            state["topic_role"], state["topic"] = person
+        every = [cover[f] == len(best) for f in reasons]
+        texts = [("" if k and every[k] == every[k - 1] else "they " if every[k] else "most of them ") + self._reason(f)
+                 for k, f in enumerate(reasons)]
+        return best, " and ".join(texts)
+
     def _hard(self, liked: List[str], counts: Counter) -> list:
         """The decade and the broadest genre that all liked films have, when there are several of them."""
         if len(liked) < HARD_FROM:
@@ -455,9 +499,9 @@ class Recommender:
             return f"I have no user ratings for {title}."
         share = bisect.bisect_left(self._ratings, rating) / len(self._ratings)
         if share >= 0.9:
-            return f"Yes! {title} is one of the best-rated movies in my knowledge graph ({rating:.1f}/5)."
+            return f"Yes! Users rate {title} higher than {int(share * 100)}% of the movies I know ({rating:.1f}/5)."
         if share >= 0.6:
-            return f"Yes, users rate {title} well ({rating:.1f}/5)."
+            return f"Yes, users rate {title} better than most movies I know ({rating:.1f}/5)."
         return f"Users give {title} mixed ratings ({rating:.1f}/5), so it depends on your taste."
 
     def _describe(self, state: dict) -> str:

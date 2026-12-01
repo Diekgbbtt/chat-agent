@@ -118,6 +118,8 @@ class QueryEngine:
             return self._chain(request, candidates, trace)
 
         entity, direction = self._pick(candidates, request)
+        if entity is not None:  # the answer sentence names what was actually looked up
+            request.entity, request.direction = entity, direction
         relation = " or ".join(self.by_iri[p].label for p in request.properties)
         if entity is None and not request.negated:
             if request.kind == "claim":
@@ -149,7 +151,11 @@ class QueryEngine:
         rows = self._query(sb.lookup_any(entity, predicates, direction), trace).rows
         if predicates == [sb.RELEASE_DATE] and direction == "out" and rows:
             rows = [min(rows, key=lambda r: r[0].value)]  # one date per country: keep the first release
-        return self._values(sorted(self._labels(rows), key=str.casefold))
+        values = sorted(self._labels(rows), key=str.casefold)
+        if len(values) > nlg.LIST_CAP:  # a long list names its best-known members first
+            ranked = self._rank_complement(rows, nlg.ANSWER_LIMIT)
+            values = ranked + [v for v in values if v not in ranked]
+        return self._values(values)
 
     def _pick(self, candidates, request):
         """The first candidate with facts for the relation; the other direction if the planner's has none."""

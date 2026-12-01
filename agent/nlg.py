@@ -51,7 +51,9 @@ def sentence(subject: str, values: List[str], total: int = 0, kind: str = "looku
     total = max(total, len(values))
     if total > LIST_CAP:
         return f"{subject}: {total} in total, including {join_and(values[:SHOWN_OF_LONG])}."
-    return f"{subject} {'is' if total == 1 else 'are'} {join_and(values)}."
+    if total == 1:
+        return f"{subject} is {values[0]}."
+    return f"{subject}: {join_and(values)}."
 
 
 def answer(values: List[str], limit: int = ANSWER_LIMIT) -> str:
@@ -86,6 +88,14 @@ def no_property() -> str:
 def capabilities() -> str:
     return ("Hi! I can answer questions about movies, e.g. who directed or starred in a film, and recommend movies "
             "you might like.")
+
+
+def keep_friendly() -> str:
+    return "And let's keep it friendly, please."
+
+
+def only_movies() -> str:
+    return "Sorry, I can only recommend movies, not books or other things. Would you like a movie instead?"
 
 
 def no_answer() -> str:
