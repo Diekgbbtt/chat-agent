@@ -28,5 +28,13 @@ def movies_kg(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def neg_kg(tmp_path_factory):
+    graph = KnowledgeGraph.open(ROOT / "tests" / "fixtures" / "negation.nt",
+                                tmp_path_factory.mktemp("negation") / "store", query_timeout_s=5)
+    yield graph
+    graph.close()
+
+
+@pytest.fixture(scope="module")
 def factual_agent(movies_kg):
     return build_agent(movies_kg)

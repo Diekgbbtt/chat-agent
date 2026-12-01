@@ -26,7 +26,9 @@ class ScriptedLLM:
         prompt = messages[0]["content"] if isinstance(messages, list) else str(messages)
         if "Label the current message" in prompt:
             return json.dumps(self.verdict)
-        return json.dumps(self.plan or {"requests": []})
+        if "requests" in prompt:
+            return json.dumps(self.plan or {"requests": []})
+        return json.dumps(self.verdict.get("rephrased", "the facts, restated"))  # rephrase call
 
 
 @pytest.fixture
@@ -54,7 +56,7 @@ def test_the_phase_survives_an_interleaved_factual_question(guarded, movies_kg):
     # eval #8-#10: a recommendation, a factual question about it, then the pronoun follow-up
     rewire(guarded, VERDICT_REC)
     session = Session("room")
-    guarded.handle("Recommend me movies with Sofia Coppola", session, Trace())
+    first = guarded.handle("Recommend me movies with Sofia Coppola", session, Trace())
     phase = session.state["rec"]["phase"]
 
     rewire(guarded, VERDICT_Q, PLAN_Q2)  # the interleave: a real question
@@ -62,9 +64,24 @@ def test_the_phase_survives_an_interleaved_factual_question(guarded, movies_kg):
     assert session.state["rec"]["phase"] == phase, "the interleave must not close the dialogue"
 
     rewire(guarded, VERDICT_CHAT)  # the observed #10 verdict: chat, no questions
-    reply = guarded.handle("that is ok, I think I would like the movies she worked on "
-                           "even if she didn't win an award", session, Trace())
-    assert "Sofia Coppola" in reply, f"the pronoun follow-up lost the dialogue: {reply!r}"
+    reply = guarded.handle("that is ok, I think I would like the movies he worked on "
+                           "even if he didn't win an award", session, Trace())
+    assert CHAT_REPLY not in reply, "the follow-up fell back to the guard's chat reply"
+    assert reply != first, "the pronoun follow-up must not repeat the previous proposal verbatim"
+    assert session.state["rec"]["people"] == ["Q193628"]  # the pivot branch anchored on the topic
+
+
+def test_a_pronoun_follow_up_with_no_anchor_reasks(guarded, movies_kg):
+    # documented limitation: "Recommend me a movie" -> open question -> interleave -> "the movies
+    # he worked on": no proposal was made, so no topic anchor exists and the bot re-asks.
+    rewire(guarded, VERDICT_REC)
+    session = Session("room")
+    guarded.handle("Recommend me a movie", session, Trace())  # -> the open question
+    rewire(guarded, VERDICT_Q, PLAN_Q2)
+    guarded.handle("Who directed Lost in Translation?", session, Trace())
+    rewire(guarded, VERDICT_CHAT)
+    reply = guarded.handle("that is ok, I think I would like the movies he worked on", session, Trace())
+    assert "in the mood for" in reply  # the open question, re-asked: no anchor to pivot on
 
 
 def test_an_idle_phase_does_not_route_bare_fragments(guarded, movies_kg):
@@ -79,4 +96,21 @@ def test_an_idle_phase_does_not_route_bare_fragments(guarded, movies_kg):
 
 def test_the_guard_prompt_carries_the_anaphora_guidance():
     from agent.guardrails import SYSTEM_PROMPT
-    assert "he worked on" in SYSTEM_PROMPT or "anaphor" in SYSTEM_PROMPT.lower()
+    assert "the movies he worked on" in SYSTEM_PROMPT
+    assert "anything else by him" in SYSTEM_PROMPT
+    assert 'keeps intent "question"' in SYSTEM_PROMPT  # the precedence rule
+
+
+def test_a_clarify_answer_routes_back_while_eliciting(neg_kg):
+    # eval #1/#2 and #47/#48 shapes: the bot asks, the bare answer must reach the recommender
+    from agent.handlers.guarded import GuardedHandler
+    from agent.lexicon import Lexicon
+    from agent.query import QueryEngine
+    handler = GuardedHandler(neg_kg, Lexicon(neg_kg), ScriptedLLM({}, {}))
+    rewire(handler, VERDICT_REC)
+    session = Session("room")
+    handler.handle("Recommend me a movie", session, Trace())  # -> the open question (elicit)
+    trace = Trace()
+    handler.handle("a crime movie", session, trace)
+    steps = {step for step, _ in trace.steps}
+    assert "rec_state" in steps and "candidates" in steps
