@@ -1,0 +1,69 @@
+<http://www.wikidata.org/prop/direct/P57> <http://www.w3.org/2000/01/rdf-schema#label> "director"@en .
+<http://www.wikidata.org/prop/direct/P161> <http://www.w3.org/2000/01/rdf-schema#label> "cast member"@en .
+<http://www.wikidata.org/prop/direct/P136> <http://www.w3.org/2000/01/rdf-schema#label> "genre"@en .
+<http://www.wikidata.org/prop/direct/P577> <http://www.w3.org/2000/01/rdf-schema#label> "publication date"@en .
+<http://www.wikidata.org/prop/direct/P31> <http://www.w3.org/2000/01/rdf-schema#label> "instance of"@en .
+<http://www.wikidata.org/entity/Q100> <http://www.w3.org/2000/01/rdf-schema#label> "Wes Anderson" .
+<http://www.wikidata.org/entity/Q100> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q5> .
+<http://www.wikidata.org/entity/Q101> <http://www.w3.org/2000/01/rdf-schema#label> "Bill Murray" .
+<http://www.wikidata.org/entity/Q101> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q5> .
+<http://www.wikidata.org/entity/Q102> <http://www.w3.org/2000/01/rdf-schema#label> "Owen Wilson" .
+<http://www.wikidata.org/entity/Q102> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q5> .
+<http://www.wikidata.org/entity/Q103> <http://www.w3.org/2000/01/rdf-schema#label> "Robert De Niro" .
+<http://www.wikidata.org/entity/Q103> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q5> .
+<http://www.wikidata.org/entity/Q104> <http://www.w3.org/2000/01/rdf-schema#label> "Martin Brest" .
+<http://www.wikidata.org/entity/Q104> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q5> .
+<http://www.wikidata.org/entity/Q120> <http://www.w3.org/2000/01/rdf-schema#label> "comedy film" .
+<http://www.wikidata.org/entity/Q121> <http://www.w3.org/2000/01/rdf-schema#label> "crime film" .
+<http://www.wikidata.org/entity/Q122> <http://www.w3.org/2000/01/rdf-schema#label> "horror film" .
+<http://www.wikidata.org/entity/Q110> <http://www.w3.org/2000/01/rdf-schema#label> "Rushmore" .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P577> "1998-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q120> .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q100> .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q101> .
+<http://www.wikidata.org/entity/Q110> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q102> .
+<http://www.wikidata.org/entity/Q111> <http://www.w3.org/2000/01/rdf-schema#label> "Moonrise Kingdom" .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P577> "2012-06-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q120> .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q100> .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q101> .
+<http://www.wikidata.org/entity/Q111> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q102> .
+<http://www.wikidata.org/entity/Q112> <http://www.w3.org/2000/01/rdf-schema#label> "The French Dispatch" .
+<http://www.wikidata.org/entity/Q112> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q112> <http://www.wikidata.org/prop/direct/P577> "2021-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q112> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q120> .
+<http://www.wikidata.org/entity/Q112> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q100> .
+<http://www.wikidata.org/entity/Q112> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q102> .
+<http://www.wikidata.org/entity/Q113> <http://www.w3.org/2000/01/rdf-schema#label> "Bottle Rocket" .
+<http://www.wikidata.org/entity/Q113> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q113> <http://www.wikidata.org/prop/direct/P577> "1996-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q113> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q121> .
+<http://www.wikidata.org/entity/Q113> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q100> .
+<http://www.wikidata.org/entity/Q113> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q102> .
+<http://www.wikidata.org/entity/Q114> <http://www.w3.org/2000/01/rdf-schema#label> "Heist" .
+<http://www.wikidata.org/entity/Q114> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q114> <http://www.wikidata.org/prop/direct/P577> "2001-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q114> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q121> .
+<http://www.wikidata.org/entity/Q114> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q104> .
+<http://www.wikidata.org/entity/Q114> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q103> .
+<http://www.wikidata.org/entity/Q115> <http://www.w3.org/2000/01/rdf-schema#label> "Cop Land" .
+<http://www.wikidata.org/entity/Q115> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q115> <http://www.wikidata.org/prop/direct/P577> "1997-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q115> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q121> .
+<http://www.wikidata.org/entity/Q115> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q104> .
+<http://www.wikidata.org/entity/Q115> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q103> .
+<http://www.wikidata.org/entity/Q116> <http://www.w3.org/2000/01/rdf-schema#label> "The Shining" .
+<http://www.wikidata.org/entity/Q116> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q116> <http://www.wikidata.org/prop/direct/P577> "1980-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q116> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q122> .
+<http://www.wikidata.org/entity/Q116> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q104> .
+<http://www.wikidata.org/entity/Q116> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q103> .
+<http://www.wikidata.org/entity/Q117> <http://www.w3.org/2000/01/rdf-schema#label> "Nightfall" .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P577> "2001-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q121> .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P136> <http://www.wikidata.org/entity/Q122> .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P57> <http://www.wikidata.org/entity/Q104> .
+<http://www.wikidata.org/entity/Q117> <http://www.wikidata.org/prop/direct/P161> <http://www.wikidata.org/entity/Q103> .

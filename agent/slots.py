@@ -37,6 +37,7 @@ ANY = re.compile(r"\b(don'?t mind|do not mind|doesn'?t matter|does not matter|wh
 LENGTH = re.compile(r"\b\d+\s*(min|mins|minutes|h|hours?)\b|\b(short|length|runtime|duration|long)\b",
                     re.IGNORECASE)
 CLAUSE = re.compile(r"[.;!?]+(\s|$)|\bbut\b|\bhowever\b", re.IGNORECASE)
+NEGATION_CUE = re.compile(r"\b(not|no|never|without|except|nothing|neither|n't)\b", re.IGNORECASE)
 PERSON_BEFORE = re.compile(r"\b(by|with|starring|featuring|actor|actress|director)\W*$", re.IGNORECASE)
 PERSON_AFTER = re.compile(r"^\W*(movies|films)\b", re.IGNORECASE)
 GENRE_SYNONYMS = {"cartoon": "animated", "animation": "animated", "anime": "animated", "scary": "horror",
@@ -63,6 +64,9 @@ class Slots:
     disliked: List[str] = field(default_factory=list)
     people: List[str] = field(default_factory=list)
     genres: List[str] = field(default_factory=list)
+    not_people: List[str] = field(default_factory=list)  # "without X": films featuring X are excluded
+    not_genres: List[str] = field(default_factory=list)
+    excluded_decades: List[int] = field(default_factory=list)  # "but not the 90s"
     from_year: Optional[int] = None
     to_year: Optional[int] = None
     seen_shown: bool = False  # "I already watched all of them"
@@ -99,21 +103,27 @@ class SlotReader:
         slots = Slots(request=bool(REQUEST.search(text)))
         names = self._names(text)
         clauses = self._clauses(text, names)
-        for (start, end, film, person), cue in zip(names, clauses["cues"]):
+        for i, ((start, end, film, person), cue) in enumerate(zip(names, clauses["cues"])):
             if person:
-                if cue != "disliked":  # "I have seen Fargo, recommend me something with Tom Hanks"
-                    slots.people.append(person)
+                target = slots.not_people if clauses["neg"][i] else slots.people
+                target.append(person)
             else:
                 getattr(slots, cue).append(film)
         slots.seen_shown, slots.disliked_shown = clauses["seen_back"], clauses["disliked_back"]
         if slots.seen_shown and slots.disliked_shown:
             slots.disliked_shown = False  # "seen them all" counts; a dislike "of them" is the same exclusion
         taken = [(start, end) for start, end, *_ in names]
+        cuts, clause_texts = clauses["cuts"], clauses["texts"]
+        clause_at = lambda pos: next(k for k in range(len(cuts) - 1) if cuts[k] <= pos < cuts[k + 1])
         for match in self.genre_pattern.finditer(text):
             if not any(a <= match.start() < b for a, b in taken):
-                slots.genres.append(self.genres[match.group(1).lower()])
+                k = clause_at(match.start())
+                target = slots.not_genres if NEGATION_CUE.search(clause_texts[k][:match.start() - cuts[k]]) \
+                    else slots.genres
+                target.append(self.genres[match.group(1).lower()])
         slots.genres = list(dict.fromkeys(slots.genres))
-        slots.from_year, slots.to_year = _period(text)
+        slots.not_genres = list(dict.fromkeys(slots.not_genres))
+        slots.from_year, slots.to_year, slots.excluded_decades = _period(text)
         slots.person_pronoun = bool(PERSON_PRONOUN.search(text)) and not names
         slots.yes, slots.no = bool(YES.search(text)), bool(NO.search(text))
         slots.any, slots.length = bool(ANY.search(text)), bool(LENGTH.search(text))
@@ -205,7 +215,10 @@ class SlotReader:
         cue_of = lambda c: "disliked" if DISLIKE.search(c) else "seen" if SEEN.search(c) else "liked"
         clause_of = lambda pos: next(k for k in range(len(cuts) - 1) if cuts[k] <= pos < cuts[k + 1])
         cues = [cue_of(clauses[clause_of(start)]) for start, *_ in names]
-        result = {"cues": cues, "seen_back": False, "disliked_back": False}
+        neg = [bool(NEGATION_CUE.search(clauses[clause_of(start)][:start - cuts[clause_of(start)]]))
+               or cues[i] == "disliked" for i, (start, *_) in enumerate(names)]
+        result = {"cues": cues, "seen_back": False, "disliked_back": False,
+                  "cuts": cuts, "texts": clauses, "neg": neg}
         for k, clause in enumerate(clauses):
             if any(clause_of(start) == k for start, *_ in names) or cue_of(clause) == "liked":
                 continue
@@ -221,32 +234,48 @@ class SlotReader:
 
 
 def _period(text: str):
-    """(from_year, to_year) of the period the message asks for; None for an open end."""
-    match = BETWEEN.search(text)
-    if match:
-        return int(match.group(1)), int(match.group(2))
-    for match in DECADE.finditer(text):
-        value = int(match.group(1))
-        if value % 10:
+    """(from_year, to_year, excluded_decades): the first positive period wins; a decade under a
+    negator ("but not the 90s") becomes an exclusion. Negated ranges are dropped, not inverted."""
+    excluded, period = [], None
+    cuts = [0] + [m.end() for m in CLAUSE.finditer(text)] + [len(text) + 1]
+    for a, b in zip(cuts, cuts[1:]):
+        clause = text[a:b]
+        negated = lambda pos: bool(NEGATION_CUE.search(clause[:pos]))
+        match = BETWEEN.search(clause)
+        if match and not negated(match.start()) and period is None:
+            period = (int(match.group(1)), int(match.group(2)))
+        for match in DECADE.finditer(clause):
+            value = int(match.group(1))
+            if value % 10:
+                continue
+            start = value if value > 99 else (1900 + value if value >= 30 else 2000 + value)
+            if not 1880 <= start <= 2090:
+                continue
+            if negated(match.start()):
+                excluded.append(start)
+            elif period is None:
+                period = (start, start + 9)
+        if period is not None:
             continue
-        start = value if value > 99 else (1900 + value if value >= 30 else 2000 + value)
-        if 1880 <= start <= 2090:
-            return start, start + 9
-    after, before = AFTER.search(text), BEFORE.search(text)
-    start = end = None
-    if after:
-        year = int(after.group(2))
-        start = year + 1 if after.group(1).lower() in ("after", "newer than", "later than", "post") else year
-    if before:
-        year = int(before.group(2))
-        end = year - 1 if before.group(1).lower() in ("before", "older than", "earlier than", "pre") else year
-    if start or end:
-        return start, end
-    match = IN_YEAR.search(text)
-    if match:
-        return int(match.group(1)), int(match.group(1))
-    if NEWER.search(text):
-        return SPLIT_YEAR, None
-    if OLDER.search(text):
-        return None, SPLIT_YEAR - 1
-    return None, None
+        after, before = AFTER.search(clause), BEFORE.search(clause)
+        start = end = None
+        if after and not negated(after.start()):
+            year = int(after.group(2))
+            start = year + 1 if after.group(1).lower() in ("after", "newer than", "later than", "post") else year
+        if before and not negated(before.start()):
+            year = int(before.group(2))
+            end = year - 1 if before.group(1).lower() in ("before", "older than", "earlier than", "pre") else year
+        if start or end:
+            period = (start, end)
+            continue
+        match = IN_YEAR.search(clause)
+        if match and not negated(match.start()):
+            period = (int(match.group(1)), int(match.group(1)))
+            continue
+        newer, older = NEWER.search(clause), OLDER.search(clause)
+        if newer and not negated(newer.start()):
+            period = (SPLIT_YEAR, None)
+        elif older and not negated(older.start()):
+            period = (None, SPLIT_YEAR - 1)
+    start, end = period or (None, None)
+    return start, end, list(dict.fromkeys(excluded))

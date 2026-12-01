@@ -368,9 +368,9 @@ def test_having_seen_everything_leads_to_a_question_or_similar_films(movies_kg):
 
 
 @pytest.mark.parametrize("text, period", [
-    ("I like 90s movies actually", (1990, 1999)), ("something from the 2010s", (2010, 2019)),
-    ("older movies before 2000", (None, 1999)), ("after", (2000, None)), ("newer ones", (2000, None)),
-    ("after 2005", (2006, None)), ("between 1980 and 1995", (1980, 1995)), ("75 min max", (None, None)),
+    ("I like 90s movies actually", (1990, 1999, [])), ("something from the 2010s", (2010, 2019, [])),
+    ("older movies before 2000", (None, 1999, [])), ("after", (2000, None, [])), ("newer ones", (2000, None, [])),
+    ("after 2005", (2006, None, [])), ("between 1980 and 1995", (1980, 1995, [])), ("75 min max", (None, None, [])),
 ])
 def test_periods_are_read_in_code(text, period):
     assert slots._period(text) == period
