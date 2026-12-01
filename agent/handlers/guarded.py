@@ -10,6 +10,7 @@ from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
 from agent.recommend import Recommender
 from agent.rephrase import rephrase
+from agent.slots import REQUEST
 
 log = logging.getLogger("agent.guarded")
 QUESTION = re.compile(r"\?|^\W*(who|whom|what|when|where|which|how|did|does|do|is|isn'?t|was|were|are)\b",
@@ -47,9 +48,19 @@ class GuardedHandler:
             return nlg.not_understood()
         trace.add("labels", verdict.labels)
         trace.add("movie_questions", verdict.movie_questions)
+        answers_pending = (session.state.get("rec") or {}).get("pending") is not None \
+            and not any(self.recommender.reader._names(question) for question in verdict.movie_questions)
+        anaphora = self.recommender.rec_anaphora(text)
+        remaining = text
+        for question in verdict.movie_questions:
+            remaining = remaining.replace(question, " ")
+        wish_outside = bool(REQUEST.search(remaining))
+        # a mixed message (question + wish) runs both paths; a pure question stays factual
+        veto = bool(verdict.movie_questions) and bool(QUESTION.search(text)) \
+            and not (answers_pending or anaphora or wish_outside)
         recommend = SAFE in verdict.labels and (verdict.intent == "recommend" or (
-            self.recommender.wanted(text, session) and not (verdict.movie_questions and QUESTION.search(text))))
-        if recommend and not QUESTION.search(text):
+            self.recommender.wanted(text, session) and not veto))
+        if recommend and (not QUESTION.search(text) or answers_pending or (anaphora and not wish_outside)):
             verdict.movie_questions = []  # "older movies before 2000" answers the bot; it is no movie question
         log.info("Room [%s] labels=%s intent=%s questions=%s", session.id, verdict.labels, verdict.intent,
                  verdict.movie_questions)

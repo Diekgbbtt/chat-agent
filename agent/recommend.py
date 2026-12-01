@@ -8,6 +8,7 @@ recommend from liked films (shared features, rarer ones weigh more: a costume de
 import csv
 import logging
 import math
+import re
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Dict, List, Optional, TYPE_CHECKING
 from agent import nlg
 from agent.lexicon import WDT, qid
 from agent.query import QueryEngine
-from agent.slots import SlotReader
+from agent.slots import PERSON_PRONOUN, SlotReader
 
 if TYPE_CHECKING:
     from agent.core import Trace  # noqa: F401  duck-typed at runtime to avoid an import cycle
@@ -47,6 +48,7 @@ QUESTIONS = {"period": "Do you prefer newer movies (after 2000) or older movies 
              "genre": "Is there a genre you would like, for example drama, comedy or horror?",
              "person": "Do you have a favourite actor or director?"}
 NO_LENGTH = "I can't pick movies by length, because my knowledge graph has no running times."
+REC_CUE = re.compile(r"\b(?:more|else|other|ones|another|similar|like|watch|movies?|films?)\b", re.IGNORECASE)
 
 
 def _only(slots, pending) -> bool:
@@ -94,8 +96,14 @@ class Recommender:
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
                      or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
                      or slots.not_people or slots.not_genres or slots.excluded_decades)
-        active = (session.state.get("rec") or {}).get("phase", "idle") != "idle"
+        active = (session.state.get("rec") or {}).get("phase", "idle") != IDLE
         return slots.request or bool(active and follow_up)
+
+    def rec_anaphora(self, text: str) -> bool:
+        """A person pronoun with a recommendation-flavored cue: the follow-up phrasing a guard
+        may copy as a movie question, but which only the recommender can resolve ("anything
+        else by him?"). A bare pronoun without the cue ("did he win awards?") stays factual."""
+        return bool(PERSON_PRONOUN.search(text)) and bool(REC_CUE.search(text))
 
     # --- dialogue state tracking ----------------------------------------------
 

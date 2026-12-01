@@ -56,10 +56,13 @@ def _only(slots, pending) -> bool:
     return pending == "any" or (pending in given and given[pending] and sum(given.values()) == 1)
 
 
+IDLE, ELICIT, PROPOSE = "idle", "elicit", "propose"  # dialogue phases: awaiting an answer / showing films
+
+
 def _fresh() -> dict:
     return {"liked": [], "seen": [], "disliked": [], "genres": [], "people": [], "from_year": None,
             "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None,
-            "not_people": [], "not_genres": [], "excluded_decades": []}
+            "not_people": [], "not_genres": [], "excluded_decades": [], "phase": IDLE}
 
 
 class Recommender:
@@ -86,12 +89,13 @@ class Recommender:
 
     def wanted(self, text: str, session) -> bool:
         """Whether a message belongs to a recommendation dialogue, whatever the guard called it: it asks for
-        one in words, or it says something about the wishes right after the bot recommended or asked."""
+        one in words, or it says something about the wishes while the dialogue is open (the phase is not idle)."""
         slots = self.reader.read(text)
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
                      or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
                      or slots.not_people or slots.not_genres or slots.excluded_decades)
-        return slots.request or bool(session.state.get("rec_active") and follow_up)
+        active = (session.state.get("rec") or {}).get("phase", "idle") != "idle"
+        return slots.request or bool(active and follow_up)
 
     # --- dialogue state tracking ----------------------------------------------
 
@@ -104,6 +108,7 @@ class Recommender:
         if trace is not None:
             trace.add("rec_state", {k: v for k, v in state.items() if v})
         reply = self._policy(state, slots, trace)
+        state["phase"] = ELICIT if state["pending"] else PROPOSE  # one place owns the invariant
         return f"{NO_LENGTH} {reply}" if slots.length else reply
 
     @staticmethod
@@ -130,7 +135,7 @@ class Recommender:
             state["people"] = slots.people
         elif slots.person_pronoun and state["topic"] and not slots.has_wish():
             state["people"] = [state["topic"]]  # "the movies he worked on": that person's other films
-            state["seen"] += state["liked"]
+            state["seen"] += state["liked"] + state["shown"]  # the proposals were seen; name new ones
             state["liked"] = []
         if slots.genres:
             state["genres"] = slots.genres
@@ -180,6 +185,8 @@ class Recommender:
 
     def _show(self, state: dict, films: List[str], template: str) -> str:
         state["shown"] = films
+        if state["people"]:  # the proposal's subject is the pronoun anchor for follow-ups
+            state["topic"] = state["people"][0]
         return template.format(nlg.join_and(self._names(films)))
 
     def _ask(self, state: dict) -> str:
@@ -208,7 +215,9 @@ class Recommender:
             state["pending"], state["topic"] = ("confirm", person), person
             return (f"Then you know them all! Many of those movies star {self.lex.label(person)}. "
                     f"Do you like {self.lex.label(person)}?")
-        films, reasons = self._similar(seen, dict(state, people=[]), excluded, trace) if seen else ([], "")
+        scratch = dict(state, people=[])  # _similar writes the topic on the scratch copy
+        films, reasons = self._similar(seen, scratch, excluded, trace) if seen else ([], "")
+        state["topic"] = scratch["topic"]
         if films:
             return self._show(state, films, f"Since you have seen those, you might like {{}}: {reasons}.")
         return "Sorry, I have no other movie for that in my knowledge graph. " + self._ask(state)
