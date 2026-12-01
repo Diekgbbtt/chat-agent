@@ -10,7 +10,7 @@ from agent.planner import PlanError, Planner
 from agent.query import QueryEngine
 from agent.recommend import Recommender
 from agent.rephrase import rephrase
-from agent.slots import REQUEST
+from agent.slots import REQUEST, rec_anaphora
 
 log = logging.getLogger("agent.guarded")
 QUESTION = re.compile(r"\?|^\W*(who|whom|what|when|where|which|how|did|does|do|is|isn'?t|was|were|are)\b",
@@ -48,20 +48,31 @@ class GuardedHandler:
             return nlg.not_understood()
         trace.add("labels", verdict.labels)
         trace.add("movie_questions", verdict.movie_questions)
-        answers_pending = (session.state.get("rec") or {}).get("pending") is not None \
-            and not any(self.recommender.reader._names(question) for question in verdict.movie_questions)
-        anaphora = self.recommender.rec_anaphora(text)
+        # a pending clarification answers the bot; the exception only holds while the copied
+        # questions name nothing ("from the 80s?" is an answer, "Who directed X?" is a question)
+        rec_state = session.state.get("rec") or {}
+        pending = rec_state.get("pending")
+        answers_pending = pending is not None and not any(self.recommender.has_names(q)
+                                                          for q in verdict.movie_questions)
+        anaphora = rec_anaphora(text)
+        confirm_answer = self.recommender.answers_confirm(rec_state, text)
+        # str.replace is safe because the guard's _parse re-maps every copied question to a
+        # byte-substring of this message (guardrails._source)
         remaining = text
         for question in verdict.movie_questions:
             remaining = remaining.replace(question, " ")
         wish_outside = bool(REQUEST.search(remaining))
         # a mixed message (question + wish) runs both paths; a pure question stays factual
         veto = bool(verdict.movie_questions) and bool(QUESTION.search(text)) \
-            and not (answers_pending or anaphora or wish_outside)
+            and not (answers_pending or anaphora or wish_outside or confirm_answer)
         recommend = SAFE in verdict.labels and (verdict.intent == "recommend" or (
             self.recommender.wanted(text, session) and not veto))
-        if recommend and (not QUESTION.search(text) or answers_pending or (anaphora and not wish_outside)):
-            verdict.movie_questions = []  # "older movies before 2000" answers the bot; it is no movie question
+        # the copied questions survive when they are real questions (they name something the
+        # graph knows) or when the wish sits outside them; otherwise the recommender's answer
+        # replaces them
+        genuine_question = any(self.recommender.has_names(question) for question in verdict.movie_questions)
+        if recommend and (not QUESTION.search(text) or (not genuine_question and not wish_outside)):
+            verdict.movie_questions = []  # a recommend turn ("older ones", "anything else by him?") is no question
         log.info("Room [%s] labels=%s intent=%s questions=%s", session.id, verdict.labels, verdict.intent,
                  verdict.movie_questions)
 

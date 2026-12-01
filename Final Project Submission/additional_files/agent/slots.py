@@ -235,6 +235,21 @@ class SlotReader:
         return result
 
 
+GIVE_MORE = re.compile(r"\b(?:more|else|other|another|similar|ones)\b", re.IGNORECASE)
+
+
+def rec_anaphora(text: str) -> bool:
+    """A person pronoun sharing a clause with a give-me-more marker ("anything else by him?"):
+    the follow-up phrasing a guard may copy as a movie question, but which only the
+    recommender can resolve. A bare pronoun ("did he win awards?") stays factual."""
+    cuts = [0] + [m.end() for m in CLAUSE.finditer(text)] + [len(text) + 1]
+    for match in PERSON_PRONOUN.finditer(text):
+        k = max(i for i, c in enumerate(cuts) if c <= match.start())
+        if GIVE_MORE.search(text[cuts[k]:cuts[k + 1]]):
+            return True
+    return False
+
+
 def _segment_negated(text: str, pos: int, taken: list) -> bool:
     """Whether a dislike or negation cue governs the feature at `pos`: the cue must lie in the
     feature's own segment (the run since the last comma or conjunction), and name spans and
