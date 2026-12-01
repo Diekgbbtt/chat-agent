@@ -141,7 +141,7 @@ class Recommender:
     # --- dialogue policy ------------------------------------------------------
 
     def _policy(self, state: dict, slots, trace: "Optional[Trace]" = None) -> str:
-        excluded = set(state["seen"]) | set(state["disliked"]) | self._negative_films(state)
+        excluded = set(state["seen"]) | set(state["disliked"]) | self._excluded_films(state, trace)
         log.debug("policy: liked=%d constraints=%s seen=%d asked=%s pending=%s",
                   len(state["liked"]), self._has_constraints(state), len(state["seen"]), state["asked"],
                   state["pending"])
@@ -230,23 +230,29 @@ class Recommender:
     def _has_constraints(state: dict) -> bool:
         return bool(state["genres"] or state["people"] or state["from_year"] or state["to_year"])
 
-    def _negative_films(self, state: dict) -> set:
-        """Films holding any excluded feature ("without Robert De Niro", "but not horror",
-        "but not the 90s"): one query per negative family, subtracted like seen and disliked."""
+    def _excluded_films(self, state: dict, trace: "Optional[Trace]" = None) -> set:
+        """Films holding ANY excluded feature ("without Robert De Niro", "but not horror",
+        "but not the 90s"): one alternation over the negative terms, so the families subtract
+        in union, subtracted like seen and disliked."""
         parts = []
         if state["not_people"]:
             roles = "|".join("wdt:" + p for p in PEOPLE)
             values = " ".join("wd:" + p for p in state["not_people"])
-            parts.append(f"VALUES ?np {{ {values} }} ?nf {roles} ?np .")
+            parts.append(f"{{ VALUES ?np {{ {values} }} ?nf {roles} ?np . }}")
         for g in state["not_genres"]:
-            parts.append(f"{{ ?nf wdt:P136 wd:{g} }} UNION {{ ?nf wdt:P31 wd:{g} }}")
+            parts.append(f"{{ {{ ?nf wdt:P136 wd:{g} }} UNION {{ ?nf wdt:P31 wd:{g} }} }}")
         for d in state["excluded_decades"]:
-            parts.append(f"?nf wdt:P577 ?nd . FILTER({YEAR} >= {d} && {YEAR} <= {d + 9})")
+            parts.append(f"{{ ?nf wdt:P577 ?d . FILTER({YEAR} >= {d} && {YEAR} <= {d + 9}) }}")
         if not parts:
             return set()
-        rows = self.kg.query(f"SELECT DISTINCT ?nf WHERE {{ {FILM} {' '.join(parts)} }}",
+        types = f"VALUES ?type {{ wd:Q11424 wd:{ANIMATED} }} ?nf wdt:P31 ?type ."
+        rows = self.kg.query(f"SELECT DISTINCT ?nf WHERE {{ {types} {{ {' UNION '.join(parts)} }} }}",
                              max_rows=20_000).rows
-        return {qid(r[0].value) for r in rows}
+        films = {qid(r[0].value) for r in rows}
+        log.debug("excluded films: %d from %d negative term(s)", len(films), len(parts))
+        if trace is not None:
+            trace.add("excluded_films", sorted(self.lex.label(q) for q in films))
+        return films
 
     def _constraints(self, state: dict) -> str:
         parts = [f"{{ ?f wdt:P136 wd:{g} }} UNION {{ ?f wdt:P31 wd:{g} }}" for g in state["genres"]]

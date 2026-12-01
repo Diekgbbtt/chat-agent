@@ -62,6 +62,79 @@ def test_negated_decade_alone(rec):
     assert slots.from_year is None and slots.to_year is None
 
 
+def test_anything_but_idiom_pinned_out_of_scope(rec):
+    slots = rec.reader.read("anything but horror")
+    assert [rec.lex.label(q) for q in slots.genres] == ["horror film"]  # read as a wish today
+    assert slots.not_genres == []
+
+
+def test_contraction_negates_a_genre(rec):
+    slots = rec.reader.read("I don't want a horror movie")
+    assert [rec.lex.label(q) for q in slots.not_genres] == ["horror film"]
+    assert slots.genres == []
+
+
+def test_contraction_negates_a_decade(rec):
+    slots = rec.reader.read("I didn't like 90s movies")
+    assert slots.excluded_decades == [1990]
+
+
+def test_the_any_idiom_does_not_negate(rec):
+    slots = rec.reader.read("I don't mind a comedy")
+    assert [rec.lex.label(q) for q in slots.genres] == ["comedy film"]
+    assert slots.not_genres == []
+
+
+def test_a_negator_in_another_segment_does_not_leak(rec):
+    slots = rec.reader.read("I have no idea, suggest a comedy")
+    assert [rec.lex.label(q) for q in slots.genres] == ["comedy film"]
+    assert slots.not_genres == []
+    slots = rec.reader.read("No idea, Wes Anderson please")
+    assert [rec.lex.label(q) for q in slots.people] == ["Wes Anderson"]
+    assert slots.not_people == []
+
+
+def test_a_negator_inside_a_title_does_not_leak(rec):
+    slots = rec.reader.read("No Country for Old Men with Robert De Niro was great, recommend similar")
+    assert any(rec.lex.label(q) == "Robert De Niro" for q in slots.people)
+    assert slots.not_people == []
+
+
+def test_eval_55_verbatim_negates_the_person(rec):
+    session = Session("room")
+    session.state["rec_active"] = True
+    slots = rec.reader.read("I don't like Robert De Niro, can you suggest ones without him?")
+    assert [rec.lex.label(q) for q in slots.not_people] == ["Robert De Niro"]
+    assert rec.wanted("I don't like Robert De Niro, can you suggest ones without him?", session)
+
+
+def test_the_dislike_cue_targets_the_person_not_the_film(rec):
+    slots = rec.reader.read("I want something with Bill Murray except Rushmore")
+    assert [rec.lex.label(q) for q in slots.people] == ["Bill Murray"]
+    assert [rec.lex.label(q) for q in slots.disliked] == ["Rushmore"]
+    assert slots.not_people == []
+
+
+def test_the_last_mention_wins_over_the_negation(rec):
+    slots = rec.reader.read("Recommend me a scary movie but not horror")
+    assert slots.genres == [] and [rec.lex.label(q) for q in slots.not_genres] == ["horror film"]
+
+
+def test_negative_families_subtract_in_union(rec):
+    films = rec._excluded_films(dict(_fresh(), not_people=["Q101"], not_genres=["Q122"]))
+    assert {rec.lex.label(q) for q in films} == {"Rushmore", "Moonrise Kingdom", "The Shining", "Nightfall"}
+
+
+def test_excluded_decades_subtract_films(rec):
+    films = rec._excluded_films(dict(_fresh(), excluded_decades=[1990]))
+    assert "Bottle Rocket" in {rec.lex.label(q) for q in films}
+
+
+def test_negatives_alone_do_not_satisfy_constraints():
+    state = dict(_fresh(), not_people=["Q103"])
+    assert not Recommender._has_constraints(state)
+
+
 def test_positive_control_carries_no_negatives(rec):
     slots = rec.reader.read("I liked Rushmore. What else should I watch?")
     assert [rec.lex.label(q) for q in slots.liked] == ["Rushmore"]
@@ -81,15 +154,12 @@ def test_an_exclusion_alone_counts_as_a_follow_up(rec):
 def test_the_reply_excludes_the_negated_person(rec):
     session = Session("room")
     rec.reply("Recommend me a Wes Anderson movie", session)
-    reply = rec.reply("Nice, then recommend me other Wes Anderson movies but not the ones with Bill Murray",
-                      session, Trace())
+    rec.reply("Nice, then recommend me other Wes Anderson movies but not the ones with Bill Murray",
+              session, Trace())
     state = session.state["rec"]
-    shown = state["shown"]
-    assert shown, "the dialogue must produce recommendations"
-    assert all(rec.lex.label(q) not in ("Rushmore", "Moonrise Kingdom") for q in shown), \
-        f"films starring the excluded person were recommended: {[rec.lex.label(q) for q in shown]}"
-    assert all("Q100" in rec._values(q, "P57") for q in shown)
-    assert "Bill Murray" not in reply or "not" in reply
+    shown = {rec.lex.label(q) for q in state["shown"]}
+    assert shown == {"Bottle Rocket", "The French Dispatch"}, \
+        f"expected exactly the Murray-free Anderson films, got: {shown}"
 
 
 def test_a_new_request_clears_negatives_like_dislikes(rec):
