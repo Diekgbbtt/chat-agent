@@ -59,7 +59,7 @@ def _only(slots, pending) -> bool:
 def _fresh() -> dict:
     return {"liked": [], "seen": [], "disliked": [], "genres": [], "people": [], "from_year": None,
             "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None,
-            "not_people": [], "not_genres": [], "excluded_decades": []}
+            "not_people": [], "not_genres": [], "excluded_decades": [], "phase": "idle"}
 
 
 class Recommender:
@@ -91,7 +91,8 @@ class Recommender:
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
                      or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
                      or slots.not_people or slots.not_genres or slots.excluded_decades)
-        return slots.request or bool(session.state.get("rec_active") and follow_up)
+        active = (session.state.get("rec") or {}).get("phase", "idle") != "idle"
+        return slots.request or bool(active and follow_up)
 
     # --- dialogue state tracking ----------------------------------------------
 
@@ -180,11 +181,13 @@ class Recommender:
 
     def _show(self, state: dict, films: List[str], template: str) -> str:
         state["shown"] = films
+        state["phase"] = "propose"
         return template.format(nlg.join_and(self._names(films)))
 
     def _ask(self, state: dict) -> str:
         """One clarifying question per request, about the first open slot."""
         state["asked"] = True
+        state["phase"] = "elicit"
         if not self._has_constraints(state) and not state["liked"]:
             state["pending"] = "any"
             return OPEN_QUESTION

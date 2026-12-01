@@ -51,7 +51,6 @@ class GuardedHandler:
             self.recommender.wanted(text, session) and not (verdict.movie_questions and QUESTION.search(text))))
         if recommend and not QUESTION.search(text):
             verdict.movie_questions = []  # "older movies before 2000" answers the bot; it is no movie question
-        session.state["rec_active"] = recommend
         log.info("Room [%s] labels=%s intent=%s questions=%s", session.id, verdict.labels, verdict.intent,
                  verdict.movie_questions)
 

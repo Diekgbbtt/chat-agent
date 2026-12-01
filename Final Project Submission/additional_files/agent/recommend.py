@@ -58,7 +58,8 @@ def _only(slots, pending) -> bool:
 
 def _fresh() -> dict:
     return {"liked": [], "seen": [], "disliked": [], "genres": [], "people": [], "from_year": None,
-            "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None}
+            "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None,
+            "not_people": [], "not_genres": [], "excluded_decades": []}
 
 
 class Recommender:
@@ -88,7 +89,8 @@ class Recommender:
         one in words, or it says something about the wishes right after the bot recommended or asked."""
         slots = self.reader.read(text)
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
-                     or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length)
+                     or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
+                     or slots.not_people or slots.not_genres or slots.excluded_decades)
         return slots.request or bool(session.state.get("rec_active") and follow_up)
 
     # --- dialogue state tracking ----------------------------------------------
@@ -121,6 +123,9 @@ class Recommender:
         state["liked"] += [f for f in slots.liked if f not in state["liked"]]
         state["seen"] += slots.seen + (state["shown"] if slots.seen_shown else [])
         state["disliked"] += slots.disliked + (state["shown"] if slots.disliked_shown else [])
+        state["not_people"] += [p for p in slots.not_people if p not in state["not_people"]]
+        state["not_genres"] += [g for g in slots.not_genres if g not in state["not_genres"]]
+        state["excluded_decades"] += [d for d in slots.excluded_decades if d not in state["excluded_decades"]]
         if slots.people:
             state["people"] = slots.people
         elif slots.person_pronoun and state["topic"] and not slots.has_wish():
@@ -136,7 +141,7 @@ class Recommender:
     # --- dialogue policy ------------------------------------------------------
 
     def _policy(self, state: dict, slots, trace: "Optional[Trace]" = None) -> str:
-        excluded = set(state["seen"]) | set(state["disliked"])
+        excluded = set(state["seen"]) | set(state["disliked"]) | self._excluded_films(state, trace)
         log.debug("policy: liked=%d constraints=%s seen=%d asked=%s pending=%s",
                   len(state["liked"]), self._has_constraints(state), len(state["seen"]), state["asked"],
                   state["pending"])
@@ -224,6 +229,30 @@ class Recommender:
     @staticmethod
     def _has_constraints(state: dict) -> bool:
         return bool(state["genres"] or state["people"] or state["from_year"] or state["to_year"])
+
+    def _excluded_films(self, state: dict, trace: "Optional[Trace]" = None) -> set:
+        """Films holding ANY excluded feature ("without Robert De Niro", "but not horror",
+        "but not the 90s"): one alternation over the negative terms, so the families subtract
+        in union, subtracted like seen and disliked."""
+        parts = []
+        if state["not_people"]:
+            roles = "|".join("wdt:" + p for p in PEOPLE)
+            values = " ".join("wd:" + p for p in state["not_people"])
+            parts.append(f"{{ VALUES ?np {{ {values} }} ?nf {roles} ?np . }}")
+        for g in state["not_genres"]:
+            parts.append(f"{{ {{ ?nf wdt:P136 wd:{g} }} UNION {{ ?nf wdt:P31 wd:{g} }} }}")
+        for d in state["excluded_decades"]:
+            parts.append(f"{{ ?nf wdt:P577 ?d . FILTER({YEAR} >= {d} && {YEAR} <= {d + 9}) }}")
+        if not parts:
+            return set()
+        types = f"VALUES ?type {{ wd:Q11424 wd:{ANIMATED} }} ?nf wdt:P31 ?type ."
+        rows = self.kg.query(f"SELECT DISTINCT ?nf WHERE {{ {types} {{ {' UNION '.join(parts)} }} }}",
+                             max_rows=20_000).rows
+        films = {qid(r[0].value) for r in rows}
+        log.debug("excluded films: %d from %d negative term(s)", len(films), len(parts))
+        if trace is not None:
+            trace.add("excluded_films", sorted(self.lex.label(q) for q in films))
+        return films
 
     def _constraints(self, state: dict) -> str:
         parts = [f"{{ ?f wdt:P136 wd:{g} }} UNION {{ ?f wdt:P31 wd:{g} }}" for g in state["genres"]]

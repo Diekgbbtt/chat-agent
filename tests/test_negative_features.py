@@ -102,7 +102,7 @@ def test_a_negator_inside_a_title_does_not_leak(rec):
 
 def test_eval_55_verbatim_negates_the_person(rec):
     session = Session("room")
-    session.state["rec_active"] = True
+    session.state["rec"] = dict(_fresh(), phase="propose")
     slots = rec.reader.read("I don't like Robert De Niro, can you suggest ones without him?")
     assert [rec.lex.label(q) for q in slots.not_people] == ["Robert De Niro"]
     assert rec.wanted("I don't like Robert De Niro, can you suggest ones without him?", session)
@@ -145,7 +145,7 @@ def test_positive_control_carries_no_negatives(rec):
 
 def test_an_exclusion_alone_counts_as_a_follow_up(rec):
     session = Session("room")
-    session.state["rec_active"] = True
+    session.state["rec"] = dict(_fresh(), phase="propose")
     assert rec.wanted("movies without Robert De Niro", session)
 
 
