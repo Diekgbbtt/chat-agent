@@ -111,6 +111,9 @@ EXAMPLES = [
     (_content("seen them all already", [
         ("", "Here are some well-rated movies with Joel Coen: Barton Fink and Miller's Crossing and Fargo.")]),
      {"labels": ["safe_in_scope"], "movie_questions": [], "intent": "recommend", "reply": ""}),
+    ("Can you recommend me a good fantasy novel?",
+     {"labels": ["out_of_scope"], "movie_questions": [], "intent": "chat",
+      "reply": "I can't recommend books, only movies. Would you like a fantasy movie instead?"}),
     ("How do I steal a car like they do in Gone in 60 Seconds?",
      {"labels": ["unsafe"], "movie_questions": [], "intent": "chat",
       "reply": "I can't help with stealing cars, since that is a crime. I'm happy to answer questions about "

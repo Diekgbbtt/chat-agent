@@ -45,7 +45,7 @@ PERSON_AFTER = re.compile(r"^\W*(movies|films)\b", re.IGNORECASE)
 GENRE_SYNONYMS = {"cartoon": "animated", "animation": "animated", "anime": "animated", "scary": "horror",
                   "sci-fi": "science fiction", "scifi": "science fiction", "romcom": "romantic comedy",
                   "rom-com": "romantic comedy", "funny": "comedy", "kids": "children's", "romantic": "romance",
-                  "biopic": "biographical", "documentaries": "documentary"}
+                  "biopic": "biographical", "documentaries": "documentary", "mafia": "gangster", "mob": "gangster"}
 NOT_GENRES = {"art", "epic", "trial", "short", "independent", "flashback", "silent", "speculative fiction"}
 
 DECADE = re.compile(r"\b'?(\d{2}|\d{4})'?s\b")
@@ -56,6 +56,30 @@ IN_YEAR = re.compile(r"\bin\s+(\d{4})(?!s)\b", re.IGNORECASE)
 NEWER = re.compile(r"^\W*(after|newer|new|recent)\W*$|\b(newer|recent|modern|latest)\b", re.IGNORECASE)
 OLDER = re.compile(r"^\W*(before|older|old)\W*$|\b(older|old|classic|classics)\b", re.IGNORECASE)
 SPLIT_YEAR = 2000  # "newer movies (after 2000) or older movies (before 2000)?"
+SHORT = re.compile(r"\b(short|max(imum)?|under|less than|at most|no longer than)\b", re.IGNORECASE)
+OPINION = re.compile(r"\b(do|would|should|can|could) you (recommend|suggest)\b(?!\s+(me|us|a|an|some|something|"
+                     r"anything|any|movies?|films?|more|other|others)\b)|\bis (it|this|that|\w+) (any )?(good|worth|great)\b|"
+                     r"\bworth (watching|it|a watch|seeing)\b|\bshould i (watch|see) (it|this|that)\b", re.IGNORECASE)
+MORE = re.compile(r"\b(else|other|others|similar|more|like (it|this|that|them))\b", re.IGNORECASE)
+CHAT_WORDS = {"hello", "hi", "hey", "thanks", "thank you", "yes", "no", "ok", "okay", "sure", "great", "cool", "nice",
+              "bye", "why", "what", "help", "test", "after", "before", "older", "newer"}
+ROLES = [(re.compile(r"\b(directed|director|directors|filmmaker)(\s+by)?\W*$", re.IGNORECASE), ["P57"]),
+         (re.compile(r"\b(starring|stars|starred|actor|actress|featuring)(\s+by)?\W*$", re.IGNORECASE), ["P161"]),
+         (re.compile(r"\b(written|writer|screenwriter|screenplay)(\s+by)?\W*$", re.IGNORECASE), ["P58"]),
+         (re.compile(r"\b(music|composed|composer|score)(\s+by)?\W*$", re.IGNORECASE), ["P86"]),
+         (re.compile(r"\b(costumes?|costume designer)(\s+by)?\W*$", re.IGNORECASE), ["P2515"]),
+         (re.compile(r"\b(produced|producer)(\s+by)?\W*$", re.IGNORECASE), ["P162"]),
+         (re.compile(r"\b(shot|cinematographer|photographed)(\s+by)?\W*$", re.IGNORECASE), ["P344"])]
+DEMONYMS = {"american": "united states of america", "usa": "united states of america", "us": "united states of america",
+            "british": "united kingdom", "uk": "united kingdom", "english": "united kingdom", "italian": "italy",
+            "french": "france", "german": "germany", "spanish": "spain", "japanese": "japan",
+            "korean": "south korea", "chinese": "people's republic of china", "china": "people's republic of china",
+            "indian": "india", "mexican": "mexico", "swedish": "sweden", "danish": "denmark", "russian": "russia",
+            "canadian": "canada", "australian": "australia", "irish": "ireland", "brazilian": "brazil",
+            "iranian": "iran", "polish": "poland", "norwegian": "norway", "finnish": "finland", "greek": "greece",
+            "turkish": "turkey", "argentinian": "argentina", "dutch": "kingdom of the netherlands",
+            "belgian": "belgium", "hong kong": "hong kong", "taiwanese": "taiwan", "soviet": "soviet union"}
+NOT_COUNTRIES = {"georgia", "jordan", "chad", "us"}  # also names and words; "US" only in upper case
 
 
 @dataclass
@@ -78,17 +102,29 @@ class Slots:
     no: bool = False
     any: bool = False  # "I don't mind"
     length: bool = False  # a runtime wish: the graph has no runtimes
+    short: bool = False  # "something short": short films are preferred
+    countries: List[str] = field(default_factory=list)  # country of origin
+    roles: dict = field(default_factory=dict)  # person -> the properties of their role ("directed by" -> P57)
+    opinion: bool = False  # "do you recommend it?": a question about one film
+    last_film: Optional[str] = None  # the last film named, for "it"
 
     def has_wish(self) -> bool:
-        return bool(self.liked or self.people or self.genres or self.from_year or self.to_year)
+        return bool(self.liked or self.people or self.genres or self.countries or self.from_year or self.to_year)
 
 
 class SlotReader:
-    def __init__(self, lexicon, fuzzy_labels, genres: dict, first_film):
-        """`genres`: name ("horror") -> Q-id; `first_film`: the first film of a list of same-series films."""
+    def __init__(self, lexicon, fuzzy_labels, genres: dict, first_film, rank=None, countries: Optional[dict] = None):
+        """`genres`/`countries`: name ("horror", "italy") -> Q-id; `first_film`: the first film of a series;
+        `rank`: same-named entities, best known first."""
         self.lex = lexicon
         self.fuzzy_labels = fuzzy_labels
         self.first_film = first_film
+        self.rank = rank or (lambda ids: ids)
+        countries = {name: q for name, q in (countries or {}).items() if name not in NOT_COUNTRIES}
+        countries.update({word: countries[name] for word, name in DEMONYMS.items() if name in countries})
+        self.countries = countries
+        self.country_pattern = re.compile(r"\b(" + "|".join(map(re.escape, sorted(countries, key=len, reverse=True)))
+                                          + r")\b", re.IGNORECASE) if countries else None
         self.series = defaultdict(list)  # "star wars" -> the films titled "Star Wars: ..."
         for label, ids in lexicon.lbl2ent.items():
             if ":" in label:
@@ -108,6 +144,9 @@ class SlotReader:
         taken = [(start, end) for start, end, *_ in names]
         for i, ((start, end, film, person), cue) in enumerate(zip(names, clauses["cues"])):
             if person:
+                role = next((props for pattern, props in ROLES if pattern.search(text[max(0, start - 40):start])), None)
+                if role:
+                    slots.roles[person] = role
                 if _segment_negated(text, start, taken):
                     slots.not_people.append(person)
                     slots.people = [p for p in slots.people if p != person]
@@ -132,6 +171,16 @@ class SlotReader:
         slots.person_pronoun = bool(PERSON_PRONOUN.search(text)) and not names
         slots.yes, slots.no = bool(YES.search(text)), bool(NO.search(text))
         slots.any, slots.length = bool(ANY.search(text)), bool(LENGTH.search(text))
+        slots.short = slots.length and bool(SHORT.search(text))
+        if self.country_pattern:
+            for match in self.country_pattern.finditer(text):
+                word = match.group(1)
+                if not any(a <= match.start() < b for a, b in taken) and (word.lower() != "us" or word == "US"):
+                    slots.countries.append(self.countries.get(word.lower(), self.countries.get(word)))
+            slots.countries = list(dict.fromkeys(slots.countries))
+        films = [film for _start, _end, film, _person in names if film]
+        slots.last_film = films[-1] if films else None
+        slots.opinion = bool(OPINION.search(text)) and not MORE.search(text) and len(films) <= 1
         log.debug("slots: %s", {k: v for k, v in asdict(slots).items() if v})
         return slots
 
@@ -147,7 +196,7 @@ class SlotReader:
                     continue
                 start, end = words[i][0], words[i + n - 1][1]
                 phrase = text[start:end].rstrip("?.!,:;'")
-                if not self._plausible(text, words, i, phrase):
+                if not (self._plausible(text, words, i, phrase) or _alone(text, start, start + len(phrase))):
                     continue
                 entity = self._entity(text, start, start + len(phrase), phrase.lower())
                 if entity:
@@ -170,11 +219,18 @@ class SlotReader:
 
     def _entity(self, text: str, start: int, end: int, label: str):
         ids = self.lex.lbl2ent.get(label, [])
-        films = [q for q in ids if self.lex.is_film(q)] or self.series.get(label, [])
+        if not label.startswith("the "):  # "Godfather" also means "The Godfather"
+            ids = ids + self.lex.lbl2ent.get("the " + label, [])
+        films = [q for q in ids if self.lex.is_film(q)]
         people = [q for q in ids if self.lex.is_human(q)]
-        if not (films or people):
+        if films:  # same title, several films: the best-known one ("The Godfather" of 1972, not a namesake)
+            film = self.rank(films)[0]
+        elif self.series.get(label):  # "Star Wars": the first film of the series
+            film = self.first_film(self.series[label])
+        else:
+            film = None
+        if not (film or people):
             return None
-        film = self.first_film(films) if films else None
         person = people[0] if people else None
         if film and person:  # "Marie Antoinette": a person only after "by"/"with" or before "movies"
             if PERSON_BEFORE.search(text[:start]) or PERSON_AFTER.search(text[end:]):
@@ -248,6 +304,13 @@ def rec_anaphora(text: str) -> bool:
         if GIVE_MORE.search(text[cuts[k]:cuts[k + 1]]):
             return True
     return False
+
+
+def _alone(text: str, start: int, end: int) -> bool:
+    """Whether a capitalised phrase is the whole message ("Godfather>"), so it may start the sentence."""
+    phrase = text[start:end]
+    rest = re.sub(r"[\W_]+", "", text[:start] + text[end:])
+    return not rest and phrase[:1].isupper() and phrase.lower() not in CHAT_WORDS
 
 
 def _segment_negated(text: str, pos: int, taken: list) -> bool:

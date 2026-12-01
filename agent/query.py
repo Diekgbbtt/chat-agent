@@ -1,5 +1,6 @@
 """Stage 3: runs a checked request from the planner on the graph, through fixed SPARQL templates only."""
 
+import re
 from dataclasses import dataclass, field
 from typing import List
 
@@ -38,6 +39,7 @@ class Answer:
     text: str  # template sentence
     values: List[str] = field(default_factory=list)
     found: bool = False
+    total: int = 0  # all values, also those beyond the answer limit
 
 
 def _shape(term) -> str:
@@ -77,6 +79,8 @@ class QueryEngine:
 
     def resolve(self, name: str) -> List[str]:
         """Candidate Q-ids for a name, best first: exact label, else the Stage 2 entity finder (fuzzy, surnames)."""
+        if re.fullmatch(r"Q\d+", name):  # already resolved (the Stage 2 parser's entity)
+            return [name]
         name = _unmangle(name).replace("’", "'").strip(" \"'?.!,")
         bare = name.lower().removeprefix("the ")
         for label in (name.lower(), "the " + bare, bare):  # "Irishman" is "The Irishman" in the graph
@@ -85,15 +89,24 @@ class QueryEngine:
         return self.parser._find_entity(name)[1]
 
     def describe(self, request: Request) -> str:
-        """The request in words, e.g. "director of Inception"; what one answer sentence may talk about."""
+        """The request in words, e.g. "the director of Inception"; what one answer sentence talks about."""
+        name = self.lex.label(request.entity)
         labels = " or ".join(self.by_iri[p].label for p in request.properties)
         if request.kind == "filter":
-            return f"{labels} {request.op} {request.value}"
+            return f"the movies with {labels} {request.op} {request.value}"
         if request.kind == "superlative":
-            return f"{labels} of {request.entity} with the {request.pick} {self.by_iri[request.order_by].label}"
+            word = "highest" if request.pick == "max" else "lowest"
+            order = self.by_iri[request.order_by].label
+            if request.direction == "in":
+                return f"the movie with {labels} {name} and the {word} {order}"
+            return f"the {labels} of {name} with the {word} {order}"
         if request.kind == "chain":
-            labels = " of the ".join(self.by_iri[p].label for p in reversed(request.properties))
-        return f"{'not ' if request.negated else ''}{labels} of {request.entity}"
+            return "the " + " of the ".join(self.by_iri[p].label for p in reversed(request.properties)) + f" of {name}"
+        if request.direction == "in":
+            text = f"the movies {'without' if request.negated else 'with'} {labels} {name}"
+        else:
+            text = f"{'everyone but ' if request.negated else ''}the {labels} of {name}"
+        return f"the number of {text.removeprefix('the ')}" if request.kind == "count" else text
 
     def run(self, request: Request, trace) -> Answer:
         if request.kind == "filter":
@@ -175,7 +188,7 @@ class QueryEngine:
     def _values(values: List[str]) -> Answer:
         if not values:
             return Answer(nlg.no_match())
-        return Answer(nlg.answer(values), values[:nlg.ANSWER_LIMIT], True)
+        return Answer(nlg.answer(values), values[:nlg.ANSWER_LIMIT], True, len(values))
 
     def _rank_complement(self, rows, limit: int) -> List[str]:
         """The best-known members of a complement, as in the Stage 2 factual handler."""

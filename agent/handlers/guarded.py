@@ -6,8 +6,9 @@ import re
 
 from agent import nlg
 from agent.guardrails import HISTORY, SAFE, Guardrails, _messages as guard_messages
-from agent.planner import PlanError, Planner
-from agent.query import QueryEngine
+from agent.parser import APPROACH_PREFIX
+from agent.planner import NEGATION, SUPERLATIVE, PlanError, Planner
+from agent.query import QueryEngine, Request
 from agent.recommend import Recommender
 from agent.rephrase import rephrase
 from agent.slots import REQUEST, rec_anaphora
@@ -15,6 +16,8 @@ from agent.slots import REQUEST, rec_anaphora
 log = logging.getLogger("agent.guarded")
 QUESTION = re.compile(r"\?|^\W*(who|whom|what|when|where|which|how|did|does|do|is|isn'?t|was|were|are)\b",
                       re.IGNORECASE)
+# a date, a comparison or a ranking needs the planner; the Stage 2 parser answers plain single-fact questions
+NOT_SIMPLE = re.compile(r"\b(after|before|since|until|between|than|first|last|top)\b|\d{4}", re.IGNORECASE)
 
 
 class GuardedHandler:
@@ -37,7 +40,7 @@ class GuardedHandler:
         """Each room keeps its last exchanges, so the guard reads every message in its conversation."""
         history = session.state.setdefault("history", [])
         reply = self._reply(text, history, session, trace)
-        history.append((text, re.sub(r"^\[[^\]]*\] ", "", reply)))  # the guard needs no labels
+        history.append((text, reply))
         del history[:-HISTORY]
         return reply
 
@@ -65,8 +68,12 @@ class GuardedHandler:
         # a mixed message (question + wish) runs both paths; a pure question stays factual
         veto = bool(verdict.movie_questions) and bool(QUESTION.search(text)) \
             and not (answers_pending or anaphora or wish_outside or confirm_answer)
-        recommend = SAFE in verdict.labels and (verdict.intent == "recommend" or (
-            self.recommender.wanted(text, session) and not veto))
+        # an insult never blocks a recommendation; a request the guard calls out of scope ("recommend me a
+        # novel") is only one if the guard itself says so
+        recommend = verdict.intent == "recommend" or (
+            "out_of_scope" not in verdict.labels and self.recommender.wanted(text, session) and not veto)
+        if recommend and SAFE not in verdict.labels:
+            verdict.labels.insert(0, SAFE)
         # the copied questions survive when they are real questions (they name something the
         # graph knows) or when the wish sits outside them; otherwise the recommender's answer
         # replaces them
@@ -85,12 +92,31 @@ class GuardedHandler:
             parts.append(verdict.reply)
         elif not parts:
             parts.append(nlg.capabilities())  # small talk the guard left without a reply
-        reply = " ".join(part for part in parts if part) or nlg.not_understood()
-        return f"[{', '.join(verdict.labels)}] {reply}"  # the labels are part of every guarded reply
+        return " ".join(part for part in parts if part) or nlg.not_understood()  # labels only in the log
+
+    def _simple(self, question: str):
+        """A plain single-fact question as a request from the Stage 2 parser (no LLM call), or None."""
+        text = APPROACH_PREFIX.sub("", question)
+        if NEGATION.search(text) or SUPERLATIVE.search(text) or NOT_SIMPLE.search(text):
+            return None
+        parsed = self.engine.parser.parse(text)
+        if parsed.error or parsed.kind not in ("lookup", "count") or parsed.predicate not in self.engine.by_iri:
+            return None
+        if len(set(self.engine.parser._find_predicates(text))) > 1:  # two relations: a chain or two questions
+            return None
+        return Request(parsed.kind, parsed.entity, [parsed.predicate], parsed.direction)
 
     def _answer(self, question: str, session, trace) -> str:
-        """Plan, run, and plan once more with feedback if the plan was invalid or found nothing."""
+        """The Stage 2 parser for a plain question; else plan, run, and plan once more with feedback if the
+        plan was invalid or found nothing."""
         feedback, answers, error = "", [], None
+        simple = self._simple(question)
+        if simple is not None:
+            trace.add("requests", [simple])
+            log.info("Room [%s] stage 2 request=%s", session.id, simple)
+            answer = self.engine.run(simple, trace)
+            if answer.found:
+                return self._texts(question, [simple], [answer], trace)
         for _ in range(2):
             try:
                 requests = self.planner.plan(question, feedback)
@@ -108,15 +134,22 @@ class GuardedHandler:
                         f"or a different kind. Last requests: {requests}")
         if not answers:
             # the planner only reached for properties the graph doesn't have ("date of birth")
-            return nlg.no_property() if "unknown property" in str(error) else nlg.not_understood()
+            return nlg.no_property() if "unknown property" in str(error) else nlg.no_answer()
+        return self._texts(question, requests, answers, trace)
+
+    def _texts(self, question: str, requests, answers, trace) -> str:
         texts = []
         for request, answer in zip(requests, answers):
             trace.add("answer", answer.values)
-            if answer.found and self.rephrase_answers:
+            if not answer.found:
+                texts.append(answer.text)
+                continue
+            sentence = nlg.sentence(self.engine.describe(request), answer.values, answer.total, request.kind)
+            if self.rephrase_answers:
                 # with several requests, each sentence may only use its own part of the question:
                 # "Who directed Inception and Jaws?" must not become "Nolan directed Inception and Jaws"
                 part = question if len(answers) == 1 else self.engine.describe(request)
-                texts.append(rephrase(self.llm, part, answer.values, answer.text))
+                texts.append(rephrase(self.llm, part, answer.values, sentence))
             else:
-                texts.append(answer.text)
+                texts.append(sentence)
         return " ".join(texts)

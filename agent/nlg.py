@@ -1,5 +1,6 @@
 """Turning graph values into text."""
 
+import re
 from typing import Iterable, List, Optional
 
 from agent.kg import Term
@@ -7,6 +8,8 @@ from agent.kg import Term
 SHORT_PREFIXES = {"http://www.wikidata.org/entity/": "", "http://www.wikidata.org/prop/direct/": "",
                   "http://ddis.ch/atai/": "ddis:"}
 ANSWER_LIMIT = 50
+LIST_CAP = 6  # longer answers are summarised: "21 in total, including ..."
+SHOWN_OF_LONG = 5
 
 
 def short_iri(iri: str) -> str:
@@ -25,8 +28,30 @@ def format_term(term: Optional[Term]) -> str:
 
 
 def join_and(items: Iterable[str]) -> str:
-    """["a"] -> "a", ["a", "b"] -> "a and b", ["a", "b", "c"] -> "a and b and c"."""
-    return " and ".join(items)
+    """["a"] -> "a", ["a", "b"] -> "a and b", ["a", "b", "c"] -> "a, b, and c" (titles may contain "and")."""
+    items = list(items)
+    if len(items) <= 2:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + ", and " + items[-1]
+
+
+def _named(value: str) -> str:
+    """A graph value as words; an entity without a name in the graph keeps its Wikidata ID, said as such."""
+    if re.fullmatch(r"Q\d+", value):
+        return f"someone my knowledge graph has no name for (Wikidata {value})"
+    return value
+
+
+def sentence(subject: str, values: List[str], total: int = 0, kind: str = "lookup") -> str:
+    """ "The director of Inception is Christopher Nolan." from the request in words and the graph values."""
+    if kind == "claim":
+        return f"{values[0]}."
+    subject = subject[:1].upper() + subject[1:]
+    values = [_named(v) for v in values]
+    total = max(total, len(values))
+    if total > LIST_CAP:
+        return f"{subject}: {total} in total, including {join_and(values[:SHOWN_OF_LONG])}."
+    return f"{subject} {'is' if total == 1 else 'are'} {join_and(values)}."
 
 
 def answer(values: List[str], limit: int = ANSWER_LIMIT) -> str:
@@ -61,6 +86,10 @@ def no_property() -> str:
 def capabilities() -> str:
     return ("Hi! I can answer questions about movies, e.g. who directed or starred in a film, and recommend movies "
             "you might like.")
+
+
+def no_answer() -> str:
+    return "Sorry, I couldn't answer that from my knowledge graph. Could you ask it in a simpler way?"
 
 
 def not_understood() -> str:

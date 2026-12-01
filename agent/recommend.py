@@ -5,6 +5,7 @@ recommend from liked films (shared features, rarer ones weigh more: a costume de
 "drama film"), recommend the best-rated films that match the wishes, or ask one clarifying question.
 """
 
+import bisect
 import csv
 import logging
 import math
@@ -50,6 +51,10 @@ QUESTIONS = {"period": "Do you prefer newer movies (after 2000) or older movies 
              "genre": "Is there a genre you would like, for example drama, comedy or horror?",
              "person": "Do you have a favourite actor or director?"}
 NO_LENGTH = "I can't pick movies by length, because my knowledge graph has no running times."
+SHORT_FILM = "Q24862"
+MIN_COUNTRY_FILMS = 10
+ROLE_TEXT = {"P57": "directed by", "P161": "starring", "P58": "written by", "P86": "with music by",
+             "P2515": "with costumes by", "P162": "produced by", "P344": "shot by"}
 
 
 def _only(slots, pending) -> bool:
@@ -62,7 +67,8 @@ def _only(slots, pending) -> bool:
 def _fresh() -> dict:
     return {"liked": [], "seen": [], "disliked": [], "genres": [], "people": [], "from_year": None,
             "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None,
-            "not_people": [], "not_genres": [], "excluded_decades": [], "phase": IDLE}
+            "not_people": [], "not_genres": [], "excluded_decades": [], "phase": IDLE, "suggested": [],
+            "countries": [], "roles": {}, "topic_role": None, "short": False, "last_film": None}
 
 
 class Recommender:
@@ -84,8 +90,16 @@ class Recommender:
             if q in self.lex.ent2lbl:
                 genres[self.lex.label(q).lower().removesuffix(" film")] = q
         genres["animated"] = ANIMATED
+        countries = {}
+        rows = kg.query(f"SELECT ?c (COUNT(DISTINCT ?f) AS ?n) WHERE {{ ?f wdt:P495 ?c }} GROUP BY ?c "
+                        f"HAVING (COUNT(DISTINCT ?f) >= {min(MIN_COUNTRY_FILMS, least)})", max_rows=10_000).rows
+        for country, _count in sorted(rows, key=lambda r: int(r[1].value)):
+            q = qid(country.value)
+            if q in self.lex.ent2lbl:
+                countries[self.lex.label(q).lower()] = q
         self.reader = SlotReader(self.lex, engine.parser.fuzzy_labels, genres,
-                                 lambda films: min(films, key=self._release))
+                                 lambda films: min(films, key=self._release), engine.parser._rank, countries)
+        self._ratings = sorted(self.rating.values())
 
     def wanted(self, text: str, session) -> bool:
         """Whether a message belongs to a recommendation dialogue, whatever the guard called it: it asks for
@@ -93,9 +107,9 @@ class Recommender:
         slots = self.reader.read(text)
         follow_up = (slots.has_wish() or slots.seen or slots.disliked or slots.seen_shown or slots.disliked_shown
                      or slots.person_pronoun or slots.yes or slots.no or slots.any or slots.length
-                     or slots.not_people or slots.not_genres or slots.excluded_decades)
+                     or slots.not_people or slots.not_genres or slots.excluded_decades or slots.opinion)
         active = (session.state.get("rec") or {}).get("phase", IDLE) != IDLE
-        return slots.request or bool(active and follow_up)
+        return slots.request or slots.opinion or bool(active and follow_up)
 
     def rec_anaphora(self, text: str) -> bool:
         return rec_anaphora(text)
@@ -119,20 +133,28 @@ class Recommender:
             trace.add("slots", {k: v for k, v in asdict(slots).items() if v})
         state = self._update(session.state.get("rec") or _fresh(), slots)
         session.state["rec"] = state
+        opinion = self._opinion(state["liked"][0]) + " " if slots.opinion and state["liked"] else ""
         if trace is not None:
             trace.add("rec_state", {k: v for k, v in state.items() if v})
         reply = self._policy(state, slots, trace)
         state["phase"] = ELICIT if state["pending"] else PROPOSE  # one place owns the invariant
-        return f"{NO_LENGTH} {reply}" if slots.length else reply
+        return (f"{NO_LENGTH} " if slots.length else "") + opinion + reply
 
     @staticmethod
     def _update(state: dict, slots) -> dict:
         """A new request starts over; an answer fills the slot asked for; anything else refines."""
+        state = dict(_fresh(), **state)  # states from before an update keep working
         pending = state["pending"]
         state["pending"] = None
+        film = slots.last_film or state["last_film"]
+        if slots.opinion and film:  # "do you recommend it?": that film, and films like it
+            state = _fresh()
+            state["liked"], state["last_film"] = [film], film
+            return state
+        state["last_film"] = film
         if isinstance(pending, tuple):  # "Many of them star X. Do you like X?"
             if slots.yes and not slots.no:
-                state["people"], state["genres"] = [pending[1]], []
+                state["people"], state["genres"], state["roles"] = [pending[1]], [], {pending[1]: ["P161"]}
                 return state
             if slots.no:
                 state["declined"] = pending[1]
@@ -146,11 +168,19 @@ class Recommender:
         state["not_genres"] += [g for g in slots.not_genres if g not in state["not_genres"]]
         state["excluded_decades"] += [d for d in slots.excluded_decades if d not in state["excluded_decades"]]
         if slots.people:
-            state["people"] = slots.people
+            state["people"], state["roles"] = slots.people, {p: r for p, r in slots.roles.items() if p in slots.people}
         elif slots.person_pronoun and state["topic"] and not slots.has_wish():
-            state["people"] = [state["topic"]]  # "the movies he worked on": that person's other films
-            state["seen"] = list(dict.fromkeys(state["seen"] + state["liked"] + state["shown"]))
+            # "the movies he worked on": that person's films in the role that linked them; the films the user
+            # liked are known, the bot's own suggestions are only suggested (not seen)
+            state["people"] = [state["topic"]]
+            state["roles"] = {state["topic"]: [state["topic_role"]]} if state["topic_role"] else {}
+            state["seen"] = list(dict.fromkeys(state["seen"] + state["liked"]))
+            state["suggested"] = list(dict.fromkeys(state["suggested"] + state["shown"]))
             state["liked"] = []
+        if slots.countries:
+            state["countries"] = slots.countries
+        if slots.short:
+            state["short"] = True
         if slots.genres:
             state["genres"] = slots.genres
         if slots.from_year or slots.to_year:
@@ -169,6 +199,14 @@ class Recommender:
             if trace is not None:
                 trace.add("policy", f"liked={len(state['liked'])} -> _similar")
             films, reasons = self._similar(state["liked"], state, excluded, trace)
+            if not films and self._has_constraints(state):  # older wishes that this film doesn't fit: drop them
+                for key in ("genres", "people", "countries"):
+                    state[key] = []
+                state["from_year"] = state["to_year"] = None
+                films, reasons = self._similar(state["liked"], state, excluded, trace)
+            if films and len(state["liked"]) == 1:
+                title = self.lex.label(state["liked"][0])
+                return self._show(state, films, f"If you like {title}, you might also like {{}}: {reasons}.")
             if films:
                 return self._show(state, films, f"You might like {{}}. Like the movies you mentioned, {reasons}.")
             return "Sorry, I couldn't find a similar movie in my knowledge graph. " + self._ask(state)
@@ -179,19 +217,27 @@ class Recommender:
                 trace.add("policy", f"no constraints, seen={len(state['seen'])} -> {branch}")
             return self._ask(state) if not state["seen"] else self._after_seen(state, excluded, trace)
         matching = [q for q in self._matching(state) if q not in excluded]
+        if state["short"]:  # no running times: short films are the best guess for "something short"
+            shorts = self._films_with(("P31", SHORT_FILM)) | self._films_with(("P136", SHORT_FILM))
+            matching = [q for q in matching if q in shorts] or matching
         log.debug("policy: %d film(s) match the constraints", len(matching))
         if len(matching) > BROAD and not state["asked"]:
             log.debug("policy branch: %d matches > BROAD=%d and not asked yet -> _ask", len(matching), BROAD)
             if trace is not None:
                 trace.add("policy", f"{len(matching)} matches > {BROAD} -> _ask")
             return self._ask(state)
-        best = self._best(matching, limit=SHOW_ALL if len(matching) <= SHOW_ALL else SHOWN)
+        new = [q for q in matching if q not in state["suggested"]]  # suggested before: only if nothing else
+        best = self._best(new, limit=SHOW_ALL if len(new) <= SHOW_ALL else SHOWN)
         log.debug("policy branch: %d matches -> _best by rating", len(matching))
         if trace is not None:
             trace.add("policy", f"{len(matching)} matches -> _best")
             trace.add("candidates", self._views(best))
         if best:
             return self._show(state, best, f"Here are some well-rated {self._describe(state)}: {{}}.")
+        if matching:  # every match was suggested already, but the user never said they saw them
+            besides = " besides the ones you mentioned" if state["seen"] else ""
+            return self._show(state, self._best(matching, limit=SHOW_ALL),
+                              f"Those are all the {self._describe(state)} in my knowledge graph{besides}: {{}}.")
         if state["seen"]:
             log.debug("policy branch: no best left, seen=%d -> _after_seen", len(state["seen"]))
             return self._after_seen(state, excluded, trace)
@@ -199,8 +245,10 @@ class Recommender:
 
     def _show(self, state: dict, films: List[str], template: str) -> str:
         state["shown"] = films
+        state["suggested"] = list(dict.fromkeys(state["suggested"] + films))
         if state["people"]:  # the proposal's subject is the pronoun anchor for follow-ups
             state["topic"] = state["people"][0]
+            state["topic_role"] = (state["roles"].get(state["topic"]) or [None])[0]
         return template.format(nlg.join_and(self._names(films)))
 
     def _ask(self, state: dict) -> str:
@@ -231,7 +279,7 @@ class Recommender:
                     f"Do you like {self.lex.label(person)}?")
         scratch = dict(state, people=[])  # _similar writes the topic on the scratch copy
         films, reasons = self._similar(seen, scratch, excluded, trace) if seen else ([], "")
-        state["topic"] = scratch["topic"]
+        state["topic"], state["topic_role"] = scratch["topic"], scratch["topic_role"]
         if films:
             return self._show(state, films, f"Since you have seen those, you might like {{}}: {reasons}.")
         return "Sorry, I have no other movie for that in my knowledge graph. " + self._ask(state)
@@ -251,7 +299,8 @@ class Recommender:
 
     @staticmethod
     def _has_constraints(state: dict) -> bool:
-        return bool(state["genres"] or state["people"] or state["from_year"] or state["to_year"])
+        return bool(state["genres"] or state["people"] or state["countries"] or state["from_year"]
+                    or state["to_year"])
 
     def _excluded_films(self, state: dict, trace: "Optional[Trace]" = None) -> set:
         """Films holding ANY excluded feature ("without Robert De Niro", "but not horror",
@@ -279,9 +328,11 @@ class Recommender:
 
     def _constraints(self, state: dict) -> str:
         parts = [f"{{ ?f wdt:P136 wd:{g} }} UNION {{ ?f wdt:P31 wd:{g} }}" for g in state["genres"]]
-        if state["people"]:
-            roles = "|".join("wdt:" + p for p in PEOPLE)
-            parts.append(f"VALUES ?p {{ {' '.join('wd:' + p for p in state['people'])} }} ?f {roles} ?p .")
+        for person in state["people"]:  # in the role the user named ("directed by"), else in any role
+            roles = "|".join("wdt:" + p for p in state["roles"].get(person) or PEOPLE)
+            parts.append(f"?f {roles} wd:{person} .")
+        if state["countries"]:
+            parts.append(f"VALUES ?c {{ {' '.join('wd:' + c for c in state['countries'])} }} ?f wdt:P495 ?c .")
         years = [f"{YEAR} >= {int(state['from_year'])}" if state["from_year"] else "",
                  f"{YEAR} <= {int(state['to_year'])}" if state["to_year"] else ""]
         if any(years):
@@ -351,6 +402,11 @@ class Recommender:
         if self._has_constraints(state):
             candidates &= set(self._matching(state))
         candidates -= excluded | set(liked)
+        primary = None
+        if len(liked) >= 2 and not hard:  # the strongest link of the liked films: every recommendation has it
+            primary = next((f for f in top if f[0] not in WEAK and f[0] not in ("P136", "decade")), None)
+            if primary and candidates & holders[primary]:
+                candidates &= holders[primary]
         scores = {c: sum(weights[f] for f in top if c in holders[f]) for c in candidates}
         best = self._best(candidates, scores)
         ranked = self._best(candidates, scores, limit=8)
@@ -363,8 +419,13 @@ class Recommender:
         shared = [f for f in top if f not in hard and f[0] not in WEAK
                   and sum(c in holders[f] for c in best) >= max(2, len(best) - 1)]
         shared = sorted(shared, key=lambda f: weights[f] * sum(c in holders[f] for c in best), reverse=True)
+        if primary in shared:
+            shared.remove(primary)
+            shared.insert(0, primary)
         reasons = (hard[::-1] + shared)[:2] or [max(top, key=lambda f: sum(c in holders[f] for c in best))]
-        state["topic"] = next((v for p, v in reasons if p in PEOPLE), state.get("topic"))
+        person = next(((p, v) for p, v in reasons if p in PEOPLE), None)
+        if person:  # "the movies he worked on" refers to this person, in this role
+            state["topic_role"], state["topic"] = person
         every = [all(c in holders[f] for c in best) for f in reasons]
         texts = [("" if k and every[k] == every[k - 1] else "they " if every[k] else "most of them ") + self._reason(f)
                  for k, f in enumerate(reasons)]
@@ -387,11 +448,26 @@ class Recommender:
     def _names(self, films) -> List[str]:
         return [self.lex.label(q) for q in films]
 
+    def _opinion(self, film: str) -> str:
+        """What the user ratings say about one film, relative to all rated films."""
+        title, rating = self.lex.label(film), self.rating.get(film)
+        if rating is None:
+            return f"I have no user ratings for {title}."
+        share = bisect.bisect_left(self._ratings, rating) / len(self._ratings)
+        if share >= 0.9:
+            return f"Yes! {title} is one of the best-rated movies in my knowledge graph ({rating:.1f}/5)."
+        if share >= 0.6:
+            return f"Yes, users rate {title} well ({rating:.1f}/5)."
+        return f"Users give {title} mixed ratings ({rating:.1f}/5), so it depends on your taste."
+
     def _describe(self, state: dict) -> str:
         genres = " and ".join(self.lex.label(g).removesuffix(" film") for g in state["genres"])
         text = f"{genres} movies" if genres else "movies"
-        if state["people"]:
-            text += " with " + " and ".join(self.lex.label(p) for p in state["people"])
+        for person in state["people"]:
+            role = (state["roles"].get(person) or [None])[0]
+            text += f" {ROLE_TEXT.get(role, 'with')} {self.lex.label(person)}"
+        if state["countries"]:
+            text += " made in " + " or ".join(self.lex.label(c) for c in state["countries"])
         start, end = state["from_year"], state["to_year"]
         if start and end and end - start == 9 and start % 10 == 0:
             text += f" from the {start}s"
