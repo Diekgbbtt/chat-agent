@@ -128,15 +128,15 @@ def _score(pair) -> float:
     return pair[0]
 
 
-CITATIONS = {"act": "AI Act", "encyclical": "Encyclical", "script": "Course script"}
+CITATIONS = {"act": "Regulation", "encyclical": "Magnifica Humanitas", "script": "Course script"}
 MAX_ANSWER_TOKENS = 150
 
 SYSTEM_PROMPT = """You answer one question about AI regulation, AI safety or AI ethics, using only the \
 passages given below. Use exactly those facts; never add facts of your own. The AI Act passages carry \
 the core answer, encyclical passages are the second authority, and course script passages are corollary \
 theory that may extend the core answer. Cite every fact with the locator given in brackets, in the \
-shape (AI Act, Art. 5(1)), (Encyclical, §12) or (Course script, Ch. 3). Answer in one or two short \
-sentences. If the passages do not answer the question, say so."""
+shape (Regulation, Article 6(3)), (Magnifica Humanitas, paragraph 178) or (Course script, Ch. 12: \
+Ethics in AI). Answer in one or two short sentences. If the passages do not answer the question, say so."""
 
 
 def _prompt(question: str, chunks: List[ScoredChunk]) -> str:

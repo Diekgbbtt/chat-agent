@@ -4,8 +4,9 @@ Assembles a submission folder from the single codebase in agent/.
     python scripts/build_submission.py 2          -> "Project Submission 2/"
     python scripts/build_submission.py final      -> "Final Project Submission/"
 
-Writes main.py (a thin launcher), copies agent/ into additional_files/agent/ and
-copies requirements.txt. report.pdf and presentation.pdf are left untouched.
+Writes main.py (a thin launcher), copies agent/ into additional_files/agent/, the ai-safety
+vector store into additional_files/rag_store/, and requirements.txt.
+report.pdf and presentation.pdf are left untouched.
 Credentials are NOT copied: put a .env next to main.py on Nuvolos (see README).
 """
 
@@ -52,6 +53,10 @@ def build(dest: Path, force: bool = False) -> None:
     if package_dest.exists():
         shutil.rmtree(package_dest)  # only ever our own previous copy
     shutil.copytree(ROOT / "agent", package_dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    store = ROOT / "rag_store" / "rag.sqlite"
+    if store.exists():
+        (dest / "additional_files" / "rag_store").mkdir(exist_ok=True)
+        shutil.copy2(store, dest / "additional_files" / "rag_store" / "rag.sqlite")
     shutil.copy2(ROOT / "requirements.txt", dest / "requirements.txt")
     print(f"Built {dest}")
 

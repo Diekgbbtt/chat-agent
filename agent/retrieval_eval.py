@@ -109,14 +109,14 @@ def _percentile(sorted_values: Sequence[float], share: float) -> float:
 
 
 def build_retrieve(settings=None) -> Callable[[str], Sequence[Tuple[str, float]]]:
-    """The retrieval-only engine; needs the vector database lane's adapter and a provisioned DSN."""
+    """The retrieval-only engine; needs the store file written by agent.build_rag."""
     settings = settings or load_settings()
-    if not settings.ai_safety_db_dsn:
-        raise SystemExit("Set AI_SAFETY_DB_DSN (and build the store) to run the retrieval evaluation.")
+    if not Path(settings.ai_safety_store_path).is_file():
+        raise SystemExit("Build the store first (python -m agent.build_rag) to run the retrieval evaluation.")
     from agent.ai_safety import AiSafetyRAG
     from agent.embedder import BgeEmbedder
-    from agent.pgvector_store import PgVectorStore
-    rag = AiSafetyRAG(PgVectorStore(settings),
+    from agent.sqlite_vec_store import SqliteVecStore
+    rag = AiSafetyRAG(SqliteVecStore(settings.ai_safety_store_path),
                       BgeEmbedder(settings.ai_safety_embed_model, settings.ai_safety_embed_revision),
                       None, settings)
     return rag.retrieve

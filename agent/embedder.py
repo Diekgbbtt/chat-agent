@@ -18,3 +18,7 @@ class BgeEmbedder:
         """The unit-normalized vector for one text, ready for cosine or inner-product search."""
         vector = self.model.encode([QUERY_INSTRUCTION + text], normalize_embeddings=True)[0]
         return [float(x) for x in vector]
+
+    def embed_passages(self, texts: list) -> list:
+        """Unit-normalized vectors for document chunks: no instruction prefix (build time)."""
+        return [[float(x) for x in v] for v in self.model.encode(texts, normalize_embeddings=True, batch_size=64)]

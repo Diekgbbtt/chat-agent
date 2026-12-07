@@ -1,6 +1,6 @@
 """The seam between the ai-safety retrieval engine and the vector database: per-source ANN search.
 
-The Postgres/pgvector adapter lives with the vector database lane; tests use the in-memory adapter.
+The sqlite-vec adapter (agent.sqlite_vec_store) serves the bot; tests use the in-memory adapter.
 Chunk embeddings carry no instruction prefix; question embeddings do (see agent.embedder).
 """
 
@@ -15,7 +15,7 @@ SOURCES = ("act", "encyclical", "script")  # authority order: the AI Act first
 @dataclass(frozen=True)
 class Chunk:
     source: str  # one of SOURCES
-    locator: str  # cite-ready: "Art. 5(1)", "§12", "Ch. 3: Learning"
+    locator: str  # cite-ready: "Article 6(3)", "paragraph 178", "Ch. 12: Ethics in AI"
     text: str
 
 

@@ -29,3 +29,6 @@ accelerate==1.15.0
 numpy
 rank-bm25
 sentence-transformers
+sqlite-vec==0.1.9
+# build time only: parses the course script PDF (python -m agent.build_rag)
+pymupdf

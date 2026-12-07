@@ -11,3 +11,5 @@ kg_store.partial/
 .vscode/
 .idea/
 .DS_Store
+rag_store/rag.partial
+data/rag/*.pdf

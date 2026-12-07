@@ -237,3 +237,16 @@ Rationale: keeps the submission under the 100 MB limit.
 Fixed defaults awaiting calibration: BAR0, STEP, FLOOR, S0, K, N,
 HNSW M, ef_construction, ef_search, script bar, script cap.
 Calibration happens after development, per the given design decisions.
+
+## Amendments (2026-12-07, agreed by both operators)
+
+- A2, A6, B1: the vector store is sqlite-vec in one SQLite file (`rag_store/rag.sqlite`), not Postgres.
+  Exact cosine search, one partition per source; no server, no HNSW settings.
+  The same file is the E2 handover dump and ships in the submission (`additional_files/rag_store/`).
+- D2: citations follow the assignment: (Regulation, Article 6(3)), (Magnifica Humanitas, paragraph 178),
+  (Course script, Ch. 12: Ethics in AI).
+- Chunking: AI Act one article paragraph, recital or annex per chunk (locator "Article 99(3)");
+  encyclical one numbered paragraph; script one table-of-contents section.
+  Units over 250 words are split and keep their locator, because bge reads at most 512 tokens.
+- Sources are the EUR-Lex and Vatican HTML pages in `data/rag/`; only the script is a PDF.
+  `python -m agent.build_rag` rebuilds the store.

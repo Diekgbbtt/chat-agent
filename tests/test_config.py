@@ -34,20 +34,19 @@ def test_ai_safety_settings_carry_the_agreed_defaults(monkeypatch):
         monkeypatch.delenv(name)
     from agent.config import load_settings
     s = load_settings()
-    assert s.ai_safety_db_dsn == ""  # "" = the store is not provisioned yet
+    assert s.ai_safety_store_path.endswith("rag_store/rag.sqlite")
     assert s.ai_safety_embed_model == "BAAI/bge-small-en-v1.5"
     assert s.ai_safety_top_k == 8
     assert (s.ai_safety_bar, s.ai_safety_bar_step, s.ai_safety_floor) == (0.70, 0.10, 0.10)
     assert s.ai_safety_budget == 1.5
     assert s.ai_safety_candidates == 24
     assert (s.ai_safety_script_bar, s.ai_safety_script_cap) == (0.70, 2)
-    assert (s.ai_safety_hnsw_m, s.ai_safety_hnsw_ef_construction, s.ai_safety_hnsw_ef_search) == (16, 64, 40)
 
 
 def test_ai_safety_settings_accept_environment_overrides(monkeypatch):
     monkeypatch.setenv("AI_SAFETY_TOP_K", "6")
-    monkeypatch.setenv("AI_SAFETY_DB_DSN", "postgresql://u:p@localhost/rag")
+    monkeypatch.setenv("AI_SAFETY_STORE_PATH", "/tmp/rag.sqlite")
     from agent.config import load_settings
     s = load_settings()
     assert s.ai_safety_top_k == 6
-    assert s.ai_safety_db_dsn == "postgresql://u:p@localhost/rag"
+    assert s.ai_safety_store_path == "/tmp/rag.sqlite"

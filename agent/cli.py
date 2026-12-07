@@ -8,6 +8,7 @@ Talk to the agent without Speakeasy.
 
 import argparse
 import logging
+from pathlib import Path
 
 from agent.config import load_settings
 from agent.core import Agent, Trace, build_agent
@@ -24,18 +25,18 @@ def load_agent() -> Agent:
 
 
 def load_ai_safety(settings, llm):
-    """The RAG engine over the vector store, or None: without a DSN or without the vector database
-    lane's adapter, ai-safety questions get the fixed reframe reply instead of an answer."""
-    if llm is None or not settings.ai_safety_db_dsn:
+    """The RAG engine over the vector store, or None: without the store file (python -m agent.build_rag),
+    ai-safety questions get the fixed reframe reply instead of an answer."""
+    if llm is None:
         return None
-    try:
-        from agent.pgvector_store import PgVectorStore  # the vector database lane's adapter
-    except ImportError:
-        logging.getLogger("agent.cli").warning("no vector store adapter: ai-safety answers stay off")
+    if not Path(settings.ai_safety_store_path).is_file():
+        logging.getLogger("agent.cli").warning("no vector store at %s: ai-safety answers stay off",
+                                               settings.ai_safety_store_path)
         return None
     from agent.ai_safety import AiSafetyRAG
     from agent.embedder import BgeEmbedder
-    store = PgVectorStore(settings)
+    from agent.sqlite_vec_store import SqliteVecStore
+    store = SqliteVecStore(settings.ai_safety_store_path)
     return AiSafetyRAG(store, BgeEmbedder(settings.ai_safety_embed_model, settings.ai_safety_embed_revision),
                        llm, settings)
 

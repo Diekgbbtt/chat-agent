@@ -177,7 +177,7 @@ def test_a_generated_answer_cites_its_chunks(corpus, wide_embedder, rag_settings
         "The AI Act bans real-time biometric identification (AI Act, Art. 5(1))."
     prompt = rag.llm.asked[0]
     assert "Does the AI Act ban biometric identification?" in prompt
-    assert "(AI Act, Art. 5(1))" in prompt and "(Course script, Ch. 7: Vision)" in prompt
+    assert "(Regulation, Art. 5(1))" in prompt and "(Course script, Ch. 7: Vision)" in prompt
     assert dict(trace.steps).get("ai_safety_chunks") == ["Art. 5(1)", "Ch. 7: Vision", "Art. 10"]
 
 
@@ -198,16 +198,13 @@ def test_a_failing_generation_falls_back_to_the_first_chunk_quote(corpus, wide_e
 
     rag = AiSafetyRAG(corpus, wide_embedder, BusyLLM(), rag_settings)
     assert rag.answer("Does the AI Act ban biometric identification?", Trace()) == \
-        "The AI Act bans biometric identification in real time. (AI Act, Art. 5(1))"
+        "The AI Act bans biometric identification in real time. (Regulation, Art. 5(1))"
 
 
-def test_the_engine_wires_only_with_a_store_and_an_adapter(monkeypatch, rag_settings):
-    import sys
+def test_the_engine_wires_only_with_a_store_file(rag_settings, tmp_path):
     from agent.cli import load_ai_safety
-    assert load_ai_safety(rag_settings, object()) is None  # no DSN: nothing to wire
-    with_dsn = replace(rag_settings, ai_safety_db_dsn="postgresql://u:p@localhost/rag")
-    assert load_ai_safety(with_dsn, object()) is None  # no adapter yet: degrade, never crash
-    monkeypatch.delitem(sys.modules, "agent.pgvector_store", raising=False)
+    missing = replace(rag_settings, ai_safety_store_path=str(tmp_path / "missing.sqlite"))
+    assert load_ai_safety(missing, object()) is None  # no store file: degrade, never crash
 
 
 def test_search_returns_only_the_asked_source_closest_first(store, embedder):
