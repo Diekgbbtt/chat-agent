@@ -41,6 +41,7 @@ class Question:
     direction: str = "out"
     kind: str = "lookup"  # "lookup", "count", "earliest" or "latest"
     error: Optional[str] = None  # "no_entity", "no_relation" or "no_facts"
+    span: Tuple[int, int] = (0, 0)  # where the entity mention sits in the text
 
 
 def _load_synonyms() -> dict:
@@ -80,6 +81,7 @@ class Parser:
         text = APPROACH_PREFIX.sub("", text.replace("‘", "'").replace("’", "'").strip())
         question = Question(text)
         span, candidates = self._find_entity(text)
+        question.span = span
         if not candidates:
             question.error = "no_entity"
             return question

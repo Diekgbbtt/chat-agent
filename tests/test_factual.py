@@ -19,7 +19,7 @@ P = "Please answer this question with a factual approach: "
     ("who wrote the godfather", "Mario Puzo"),
     ("Who wrote the screenplay for the Handmaidne?", "Jeong Seo-kyeong and Park Chan-wook"),  # typo
     # the entity is the object: list its movies
-    ("Which movies did Sofia Coppola direct?", "Lost in Translation and Marie Antoinette and The Virgin Suicides"),
+    ("Which movies did Sofia Coppola direct?", "Lost in Translation, Marie Antoinette, and The Virgin Suicides"),
     ("How many movies has Sofia Coppola directed?", "3"),
     ("What is the latest film directed by Sofia Coppola?", "Marie Antoinette"),
     # literals
@@ -212,6 +212,6 @@ def test_complement_answer_is_bounded_and_ranked(tmp_path):
         kg.close()
 
     assert reply.startswith("The factual answer is: ")
-    assert reply.count(" and ") == ANSWER_LIMIT - 1
-    assert reply.split(": ", 1)[1].split(" and ", 1)[0] == "Prominent Film"
+    assert reply.count(", ") == ANSWER_LIMIT - 1
+    assert reply.split(": ", 1)[1].split(", ", 1)[0] == "Prominent Film"
     assert "Obscure 59" not in reply

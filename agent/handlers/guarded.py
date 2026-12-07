@@ -118,6 +118,9 @@ class GuardedHandler:
             return None
         if len(set(self.engine.parser._find_predicates(text))) > 1:  # two relations: a chain or two questions
             return None
+        rest = text[:parsed.span[0]] + " " + text[parsed.span[1]:]
+        if self.engine.parser._find_entity(rest)[1]:  # a second mention: the planner answers both films
+            return None
         return Request(parsed.kind, parsed.entity, [parsed.predicate], parsed.direction)
 
     def _answer(self, question: str, session, trace) -> str:

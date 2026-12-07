@@ -6,7 +6,7 @@ def test_join_and():
     assert join_and([]) == ""
     assert join_and(["A"]) == "A"
     assert join_and(["A", "B"]) == "A and B"
-    assert join_and(["A", "B", "C"]) == "A and B and C"
+    assert join_and(["A", "B", "C"]) == "A, B, and C"
     assert answer(["A", "B"]) == "The factual answer is: A and B"
 
 
@@ -15,7 +15,7 @@ def test_answer_caps_the_serialized_list():
     text = answer(values)
     assert f"item{ANSWER_LIMIT - 1:03d}" in text
     assert f"item{ANSWER_LIMIT:03d}" not in text
-    assert text.count(" and ") == ANSWER_LIMIT - 1
+    assert text.count(", ") == ANSWER_LIMIT - 1
 
 
 def test_short_iri():
