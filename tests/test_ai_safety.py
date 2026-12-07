@@ -2,7 +2,9 @@
 
 import pytest
 
-from agent.ai_safety import CascadeParams, select
+from dataclasses import replace
+
+from agent.ai_safety import AiSafetyRAG, CascadeParams, select
 from agent.vector_store import Chunk, InMemoryStore, ScoredChunk
 
 
@@ -20,6 +22,18 @@ class HashEmbedder:
 @pytest.fixture
 def embedder():
     return HashEmbedder(["biometric", "transparency", "emotion"])
+
+
+@pytest.fixture
+def wide_embedder():
+    """Five topics, matching the retrieval corpus's five dimensions."""
+    return HashEmbedder(["biometric", "transparency", "emotion", "privacy", "learning"])
+
+
+@pytest.fixture
+def rag_settings():
+    from agent.config import load_settings
+    return load_settings()
 
 
 @pytest.fixture
@@ -84,6 +98,53 @@ def test_the_embedder_imports_lazily():
     import sys
     import agent.embedder  # the heavy model stack must not load at import time
     assert "sentence_transformers" not in sys.modules
+
+
+# The retrieval pipeline: cascade over the authorities, script side, BM25 re-rank, top-K.
+
+@pytest.fixture
+def corpus():
+    five = 5 * [0.0]
+    def vec(biometric=0, transparency=0, emotion=0, privacy=0, learning=0):
+        v = list(five)
+        v[0], v[1], v[2], v[3], v[4] = biometric, transparency, emotion, privacy, learning
+        return v
+    return InMemoryStore([
+        (Chunk("act", "Art. 5(1)", "The AI Act bans biometric identification in real time."), vec(biometric=1)),
+        (Chunk("act", "Art. 10", "Biometric data needs strong privacy safeguards."), vec(biometric=1, privacy=1)),
+        (Chunk("act", "Art. 13", "The AI Act sets transparency duties for providers."),
+         vec(biometric=0.15, transparency=1)),
+        (Chunk("act", "Art. 50", "Providers owe transparency to users."), vec(transparency=1)),
+        (Chunk("act", "Art. 5(2)", "Emotion recognition at work is restricted."), vec(emotion=1)),
+        (Chunk("encyclical", "§12", "The encyclical worries about biometric surveillance and privacy."),
+         vec(biometric=1, privacy=1)),
+        (Chunk("script", "Ch. 3: Learning", "Neural networks learn from data."), vec(learning=1)),
+        (Chunk("script", "Ch. 7: Vision", "Biometric systems classify faces."), vec(biometric=1)),
+    ])
+
+
+def test_retrieve_prefers_the_act_fills_from_the_encyclical_and_adds_close_script_chunks(
+        corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, None, rag_settings)
+    hits = rag.retrieve("Does the AI Act ban biometric identification?")
+    assert [hit.locator for hit in hits] == ["Art. 5(1)", "Ch. 7: Vision", "Art. 10"]
+
+
+def test_retrieve_re_sorts_with_bm25_so_lexical_overlap_wins(corpus, wide_embedder, rag_settings):
+    settings = replace(rag_settings, ai_safety_budget=100.0)
+    rag = AiSafetyRAG(corpus, wide_embedder, None, settings)
+    hits = rag.retrieve("Does the AI Act ban biometric identification?")
+    assert [hit.locator for hit in hits][:3] == ["Art. 5(1)", "Art. 13", "Ch. 7: Vision"]
+
+
+def test_retrieve_cuts_at_top_k(corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, None, replace(rag_settings, ai_safety_budget=100.0, ai_safety_top_k=2))
+    assert len(rag.retrieve("Does the AI Act ban biometric identification?")) == 2
+
+
+def test_retrieve_returns_nothing_when_nothing_matches(corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, None, rag_settings)
+    assert rag.retrieve("What is the weather today?") == []
 
 
 def test_search_returns_only_the_asked_source_closest_first(store, embedder):
