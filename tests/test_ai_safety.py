@@ -200,6 +200,15 @@ def test_a_failing_generation_falls_back_to_the_first_chunk_quote(corpus, wide_e
         "The AI Act bans biometric identification in real time. (AI Act, Art. 5(1))"
 
 
+def test_the_engine_wires_only_with_a_store_and_an_adapter(monkeypatch, rag_settings):
+    import sys
+    from agent.cli import load_ai_safety
+    assert load_ai_safety(rag_settings, object()) is None  # no DSN: nothing to wire
+    with_dsn = replace(rag_settings, ai_safety_db_dsn="postgresql://u:p@localhost/rag")
+    assert load_ai_safety(with_dsn, object()) is None  # no adapter yet: degrade, never crash
+    monkeypatch.delitem(sys.modules, "agent.pgvector_store", raising=False)
+
+
 def test_search_returns_only_the_asked_source_closest_first(store, embedder):
     hits = store.search("act", embedder.embed("biometric"), 2)
     assert [hit.locator for hit in hits] == ["Art. 5(1)", "Art. 50"]

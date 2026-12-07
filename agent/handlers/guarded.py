@@ -4,6 +4,7 @@ checked requests reach the graph; the LLM writes the refusals and may rephrase a
 import logging
 import re
 
+from agent import ai_safety as ai_safety_module
 from agent import nlg
 from agent.guardrails import HISTORY, SAFE, Guardrails, _messages as guard_messages
 from agent.parser import APPROACH_PREFIX
@@ -26,12 +27,13 @@ NOT_SIMPLE = re.compile(r"\b(after|before|since|until|between|than|first|last|to
 class GuardedHandler:
     name = "guarded"
 
-    def __init__(self, kg, lexicon, llm, rephrase_answers: bool = True, ratings_path=None):
+    def __init__(self, kg, lexicon, llm, rephrase_answers: bool = True, ratings_path=None, ai_safety=None):
         self.llm = llm
         self.guard = Guardrails(llm)
         self.engine = QueryEngine(kg, lexicon)
         self.planner = Planner(llm, self.engine)
         self.recommender = Recommender(kg, self.engine, ratings_path)
+        self.ai_safety = ai_safety
         self.rephrase_answers = rephrase_answers
         if hasattr(llm, "warm_up"):
             llm.warm_up(guard_messages("Hello!"))  # the first generation is slow: not on a user's time
@@ -54,6 +56,7 @@ class GuardedHandler:
             return nlg.not_understood()
         trace.add("labels", verdict.labels)
         trace.add("movie_questions", verdict.movie_questions)
+        trace.add("ai_safety_questions", verdict.ai_safety_questions)
         # a pending clarification answers the bot; the exception only holds while the copied
         # questions name nothing ("from the 80s?" is an answer, "Who directed X?" is a question)
         rec_state = session.state.get("rec") or {}
@@ -62,10 +65,11 @@ class GuardedHandler:
                                                           for q in verdict.movie_questions)
         anaphora = rec_anaphora(text)
         confirm_answer = self.recommender.answers_confirm(rec_state, text)
-        # str.replace is safe because the guard's _parse re-maps every copied question to a
-        # byte-substring of this message (guardrails._source)
+        # str.replace is safe because the guard's _parse re-maps every copied movie question to a
+        # byte-substring of this message (guardrails._source); ai-safety copies are verbatim, and a
+        # drifted copy simply fails to match and stays in
         remaining = text
-        for question in verdict.movie_questions:
+        for question in verdict.movie_questions + verdict.ai_safety_questions:
             remaining = remaining.replace(question, " ")
         wish_outside = bool(REQUEST.search(remaining))
         # a mixed message (question + wish) runs both paths; a pure question stays factual
@@ -89,10 +93,15 @@ class GuardedHandler:
         genuine_question = any(self.recommender.has_names(question) for question in verdict.movie_questions)
         if recommend and (not QUESTION.search(text) or (not genuine_question and not wish_outside)):
             verdict.movie_questions = []  # a recommend turn ("older ones", "anything else by him?") is no question
-        log.info("Room [%s] labels=%s intent=%s questions=%s", session.id, verdict.labels, verdict.intent,
-                 verdict.movie_questions)
+        log.info("Room [%s] labels=%s intent=%s questions=%s ai_safety=%s", session.id, verdict.labels,
+                 verdict.intent, verdict.movie_questions, verdict.ai_safety_questions)
 
-        parts = [self._answer(question, session, trace) for question in verdict.movie_questions]
+        # message order decides who answers first across the two kinds; a drifted copy that is no
+        # substring of the message answers last, in its own stable order
+        copies = [(text.find(question), 0, question, self._answer) for question in verdict.movie_questions]
+        copies += [(text.find(question), 1, question, self._ai_answer) for question in verdict.ai_safety_questions]
+        copies.sort(key=lambda entry: (entry[0] if entry[0] >= 0 else len(text), entry[1]))
+        parts = [answer(question, session, trace) for _, _, question, answer in copies]
         if recommend:
             parts.append(self.recommender.reply(text, session, trace))
             log.info("Room [%s] recommendation state=%s", session.id,
@@ -107,6 +116,12 @@ class GuardedHandler:
         elif not parts:
             parts.append(nlg.capabilities())  # small talk the guard left without a reply
         return " ".join(part for part in parts if part) or nlg.not_understood()  # labels only in the log
+
+    def _ai_answer(self, question: str, session, trace) -> str:
+        """The RAG engine's grounded reply; without an engine, the fixed reframe reply stands."""
+        if self.ai_safety is None:
+            return ai_safety_module.EMPTY_REPLY
+        return self.ai_safety.answer(question, trace)
 
     def _simple(self, question: str):
         """A plain single-fact question as a request from the Stage 2 parser (no LLM call), or None."""

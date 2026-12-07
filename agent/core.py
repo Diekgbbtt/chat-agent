@@ -60,11 +60,13 @@ class Agent:
         return EMPTY_REPLY
 
 
-def build_agent(kg: KnowledgeGraph, llm=None, rephrase_answers: bool = True, ratings_path=None) -> Agent:
+def build_agent(kg: KnowledgeGraph, llm=None, rephrase_answers: bool = True, ratings_path=None,
+                ai_safety=None) -> Agent:
     """SPARQL queries first (Stage 1); with an LLM, everything else goes guard -> planner -> graph (Stage 3);
-    without one, the agent is the Stage 2 agent."""
+    without one, the agent is the Stage 2 agent. `ai_safety` is the RAG engine for the ai_safety intent."""
     lexicon = Lexicon(kg)
     if llm is None:
         return Agent([SparqlHandler(kg), FactualHandler(kg, lexicon)])
     from agent.handlers.guarded import GuardedHandler
-    return Agent([SparqlHandler(kg), GuardedHandler(kg, lexicon, llm, rephrase_answers, ratings_path)])
+    return Agent([SparqlHandler(kg), GuardedHandler(kg, lexicon, llm, rephrase_answers, ratings_path,
+                                                    ai_safety)])

@@ -18,7 +18,26 @@ def load_agent() -> Agent:
     settings = load_settings()
     kg = KnowledgeGraph.open(settings.graph_path, settings.store_path, query_timeout_s=settings.query_timeout_s,
                              max_fetch_rows=settings.max_fetch_rows, workers=settings.workers)
-    return build_agent(kg, load_llm(settings), settings.rephrase_answers, settings.ratings_path)
+    llm = load_llm(settings)
+    return build_agent(kg, llm, settings.rephrase_answers, settings.ratings_path,
+                       ai_safety=load_ai_safety(settings, llm))
+
+
+def load_ai_safety(settings, llm):
+    """The RAG engine over the vector store, or None: without a DSN or without the vector database
+    lane's adapter, ai-safety questions get the fixed reframe reply instead of an answer."""
+    if llm is None or not settings.ai_safety_db_dsn:
+        return None
+    try:
+        from agent.pgvector_store import PgVectorStore  # the vector database lane's adapter
+    except ImportError:
+        logging.getLogger("agent.cli").warning("no vector store adapter: ai-safety answers stay off")
+        return None
+    from agent.ai_safety import AiSafetyRAG
+    from agent.embedder import BgeEmbedder
+    store = PgVectorStore(settings)
+    return AiSafetyRAG(store, BgeEmbedder(settings.ai_safety_embed_model, settings.ai_safety_embed_revision),
+                       llm, settings)
 
 
 def load_llm(settings):
