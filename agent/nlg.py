@@ -86,8 +86,8 @@ def no_property() -> str:
 
 
 def capabilities() -> str:
-    return ("Hi! I can answer questions about movies, e.g. who directed or starred in a film, and recommend movies "
-            "you might like.")
+    return ("Hi! I can answer questions about movies, e.g. who directed or starred in a film, recommend movies "
+            "you might like, and answer questions about AI regulation, safety and ethics.")
 
 
 def keep_friendly() -> str:
@@ -95,7 +95,8 @@ def keep_friendly() -> str:
 
 
 def only_movies() -> str:
-    return "Sorry, I can only recommend movies, not books or other things. Would you like a movie instead?"
+    return ("Sorry, I can only recommend movies, not books or other things. I can also answer questions about "
+            "AI regulation, safety and ethics.")
 
 
 def no_answer() -> str:

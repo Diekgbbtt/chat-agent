@@ -8,7 +8,7 @@ the always-on script retrieval, a BM25 re-rank, and the top-K cut.
 import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Sequence
 
 from rank_bm25 import BM25Okapi
 

@@ -30,10 +30,10 @@ Each component lists its single responsibility, its interface, its owner, and it
 - Responsibility: turn one ai-safety question into a grounded, cited reply.
 - Interface: `answer(question, trace)` returning the reply text.
 - Owner: my lane.
-- Deep module: keyword extraction, question embedding, two-source cascade, script retrieval, BM25 re-rank, top-K cut, grounded composition, citations, empty-retrieval fallback, deadline checks.
+- Deep module: keyword extraction, question embedding, two-source Chunks, script retrieval, BM25 re-rank, top-K cut, grounded composition, citations, empty-retrieval fallback, deadline checks.
 - Depends on: VectorStore seam, Embedder, LLM, config.
 
-### 4. Cascade selector (internal)
+### 4. Chunks selector (internal)
 
 - Responsibility: select the kept chunks from per-source candidate lists under bar, floor, and budget.
 - Interface: pure function, candidates plus parameters in, kept chunks out.
@@ -101,7 +101,7 @@ Data dependencies, in build and runtime order:
 
 ```
 raw PDFs -> chunks -> chunk vectors -> SQLite dump -> Postgres store -> search seam
-question -> keywords + vector -> cascade -> matched chunks -> BM25 re-rank -> top-K
+question -> keywords + vector -> Chunks -> matched chunks -> BM25 re-rank -> top-K
 top-K chunks -> grounded generation -> cited reply
 dump -> judgment alignment -> NDCG
 ```
@@ -130,9 +130,9 @@ Changes need both operators.
 
 1. Extend the guard contract: scope line, six examples, intent and field parsing, shared cap, widened emergency reply. Test-first.
 2. Define the VectorStore seam and build the in-memory adapter plus the fake embedder fixtures. Test-first.
-3. Implement the cascade selector as a pure function with tests for every numeric edge case. Test-first.
+3. Implement the Chunks selector as a pure function with tests for every numeric edge case. Test-first.
 4. Implement the runtime Embedder adapter and wire the retrieval settings. Test-first.
-5. Implement the AiSafetyRAG retrieval: keyword extraction, question embedding, cascade, script retrieval, BM25 re-rank, top-K cut. Test-first.
+5. Implement the AiSafetyRAG retrieval: keyword extraction, question embedding, Chunks, script retrieval, BM25 re-rank, top-K cut. Test-first.
 6. Implement the composition: grounded generation prompt, authority framing, citations, empty-retrieval reply, deadline checks. Test-first.
 7. Wire the handler dispatch: ai-safety loop beside the movie loop, message order, labels and trace keys. Test-first.
 8. Add the guard drift tests: at least 10 diverse messages including all five brief examples, without format drift.

@@ -98,8 +98,9 @@ def test_weak_matches_yield_one_deepened_chunk():
 
 def test_the_embedder_imports_lazily():
     import sys
-    import agent.embedder  # the heavy model stack must not load at import time
+    from agent import embedder  # the heavy model stack must not load at import time
     assert "sentence_transformers" not in sys.modules
+    assert "Represent this sentence" in embedder.QUERY_INSTRUCTION
 
 
 # The retrieval pipeline: cascade over the authorities, script side, BM25 re-rank, top-K.
