@@ -80,6 +80,12 @@ def test_weak_matches_yield_one_deepened_chunk():
     assert [k.locator for k in kept] == ["A1"]  # A4 sits below the floor and is never admitted
 
 
+def test_the_embedder_imports_lazily():
+    import sys
+    import agent.embedder  # the heavy model stack must not load at import time
+    assert "sentence_transformers" not in sys.modules
+
+
 def test_search_returns_only_the_asked_source_closest_first(store, embedder):
     hits = store.search("act", embedder.embed("biometric"), 2)
     assert [hit.locator for hit in hits] == ["Art. 5(1)", "Art. 50"]

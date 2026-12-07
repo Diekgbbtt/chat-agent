@@ -101,6 +101,20 @@ class Settings:
     rephrase_answers: bool  # LLM rephrasing of graph answers; off (default) saves one LLM call per answer
     llm_max_batch: int  # LLM calls generated together; lower on small GPUs
     ratings_path: str  # average user rating per movie (Stage 4), next to the graph
+    ai_safety_db_dsn: str  # Postgres DSN for the pgvector store; "" = not provisioned
+    ai_safety_embed_model: str  # Hugging Face embedding model id (chunks and questions)
+    ai_safety_embed_revision: str  # pinned model revision; "" = latest
+    ai_safety_top_k: int  # final chunk count after the BM25 re-rank
+    ai_safety_bar: float  # cascade: the accepted similarity level at the start
+    ai_safety_bar_step: float  # cascade: the bar's decrease per level
+    ai_safety_floor: float  # cascade: chunk gate and hard stop
+    ai_safety_budget: float  # cascade: accumulated similarity target
+    ai_safety_candidates: int  # ANN candidates fetched per source and query
+    ai_safety_script_bar: float  # script chunks are corollary only: very high bar
+    ai_safety_script_cap: int  # at most this many script chunks
+    ai_safety_hnsw_m: int  # pgvector HNSW: connections per layer (vector database lane)
+    ai_safety_hnsw_ef_construction: int  # pgvector HNSW: build-time search width (vector database lane)
+    ai_safety_hnsw_ef_search: int  # pgvector HNSW: query-time search width (vector database lane)
 
 
 def load_settings() -> Settings:
@@ -125,4 +139,18 @@ def load_settings() -> Settings:
         rephrase_answers=_bool_env("REPHRASE", False),
         llm_max_batch=max(1, _int_env("LLM_MAX_BATCH", 8)),
         ratings_path=os.environ.get("RATINGS_PATH") or str(Path(graph_path).parent / "item_ratings.csv"),
+        ai_safety_db_dsn=os.environ.get("AI_SAFETY_DB_DSN", ""),
+        ai_safety_embed_model=os.environ.get("AI_SAFETY_EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
+        ai_safety_embed_revision=os.environ.get("AI_SAFETY_EMBED_REVISION", ""),
+        ai_safety_top_k=max(1, _int_env("AI_SAFETY_TOP_K", 8)),
+        ai_safety_bar=_float_env("AI_SAFETY_BAR", 0.70),
+        ai_safety_bar_step=_float_env("AI_SAFETY_BAR_STEP", 0.10),
+        ai_safety_floor=_float_env("AI_SAFETY_FLOOR", 0.10),
+        ai_safety_budget=_float_env("AI_SAFETY_BUDGET", 1.5),
+        ai_safety_candidates=max(1, _int_env("AI_SAFETY_CANDIDATES", 24)),
+        ai_safety_script_bar=_float_env("AI_SAFETY_SCRIPT_BAR", 0.70),
+        ai_safety_script_cap=max(0, _int_env("AI_SAFETY_SCRIPT_CAP", 2)),
+        ai_safety_hnsw_m=max(2, _int_env("AI_SAFETY_HNSW_M", 16)),
+        ai_safety_hnsw_ef_construction=max(1, _int_env("AI_SAFETY_HNSW_EF_CONSTRUCTION", 64)),
+        ai_safety_hnsw_ef_search=max(1, _int_env("AI_SAFETY_HNSW_EF_SEARCH", 40)),
     )
