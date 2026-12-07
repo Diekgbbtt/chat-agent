@@ -104,6 +104,42 @@ class AiSafetyRAG:
         ranked = [chunk for _, chunk in sorted(zip(scores, matched), key=_score, reverse=True)]
         return ranked[:self.top_k]
 
+    def answer(self, question: str, trace) -> str:
+        """The grounded reply: generation over the matched chunks, or the fixed reframe reply.
+        A failed store or a failed generation falls back to the documents, never to the LLM's own facts."""
+        try:
+            chunks = self.retrieve(question)
+        except Exception:
+            log.exception("ai-safety retrieval failed")
+            return EMPTY_REPLY
+        trace.add("ai_safety_chunks", [chunk.locator for chunk in chunks])
+        if not chunks:
+            return EMPTY_REPLY
+        try:
+            return self.llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
+                                  {"role": "user", "content": _prompt(question, chunks)}],
+                                 max_new_tokens=MAX_ANSWER_TOKENS)
+        except Exception:
+            log.exception("ai-safety generation failed")
+            return f"{chunks[0].text} ({CITATIONS[chunks[0].source]}, {chunks[0].locator})"
+
 
 def _score(pair) -> float:
     return pair[0]
+
+
+CITATIONS = {"act": "AI Act", "encyclical": "Encyclical", "script": "Course script"}
+MAX_ANSWER_TOKENS = 150
+
+SYSTEM_PROMPT = """You answer one question about AI regulation, AI safety or AI ethics, using only the \
+passages given below. Use exactly those facts; never add facts of your own. The AI Act passages carry \
+the core answer, encyclical passages are the second authority, and course script passages are corollary \
+theory that may extend the core answer. Cite every fact with the locator given in brackets, in the \
+shape (AI Act, Art. 5(1)), (Encyclical, §12) or (Course script, Ch. 3). Answer in one or two short \
+sentences. If the passages do not answer the question, say so."""
+
+
+def _prompt(question: str, chunks: List[ScoredChunk]) -> str:
+    passages = "\n".join(f"[{i}] ({CITATIONS[c.source]}, {c.locator}): {c.text}"
+                         for i, c in enumerate(chunks, 1))
+    return f"Question: {question}\n\nPassages:\n{passages}"

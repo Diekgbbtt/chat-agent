@@ -4,7 +4,9 @@ import pytest
 
 from dataclasses import replace
 
+from agent import ai_safety
 from agent.ai_safety import AiSafetyRAG, CascadeParams, select
+from agent.core import Trace
 from agent.vector_store import Chunk, InMemoryStore, ScoredChunk
 
 
@@ -145,6 +147,57 @@ def test_retrieve_cuts_at_top_k(corpus, wide_embedder, rag_settings):
 def test_retrieve_returns_nothing_when_nothing_matches(corpus, wide_embedder, rag_settings):
     rag = AiSafetyRAG(corpus, wide_embedder, None, rag_settings)
     assert rag.retrieve("What is the weather today?") == []
+
+
+# Composition: grounded generation with citations, fixed replies for empty retrieval and failures.
+
+class FakeRAGLLM:
+    """Serves the composition prompt and records what it was asked."""
+
+    def __init__(self, reply=""):
+        self.reply, self.asked = reply, []
+
+    def chat(self, messages, max_new_tokens=150):
+        assert messages[0]["content"] == ai_safety.SYSTEM_PROMPT
+        self.asked.append(messages[-1]["content"])
+        return self.reply
+
+
+class BrokenStore:
+    def search(self, source, vector, n):
+        raise RuntimeError("store down")
+
+
+def test_a_generated_answer_cites_its_chunks(corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, FakeRAGLLM(
+        "The AI Act bans real-time biometric identification (AI Act, Art. 5(1))."), rag_settings)
+    trace = Trace()
+    assert rag.answer("Does the AI Act ban biometric identification?", trace) == \
+        "The AI Act bans real-time biometric identification (AI Act, Art. 5(1))."
+    prompt = rag.llm.asked[0]
+    assert "Does the AI Act ban biometric identification?" in prompt
+    assert "(AI Act, Art. 5(1))" in prompt and "(Course script, Ch. 7: Vision)" in prompt
+    assert dict(trace.steps).get("ai_safety_chunks") == ["Art. 5(1)", "Ch. 7: Vision", "Art. 10"]
+
+
+def test_empty_retrieval_returns_the_fixed_reframe_reply(corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, None, rag_settings)
+    assert rag.answer("What is the weather today?", Trace()) == ai_safety.EMPTY_REPLY
+
+
+def test_a_failing_store_returns_the_fixed_reply(rag_settings):
+    rag = AiSafetyRAG(BrokenStore(), HashEmbedder(["biometric"]), None, rag_settings)
+    assert rag.answer("Does the AI Act ban biometric identification?", Trace()) == ai_safety.EMPTY_REPLY
+
+
+def test_a_failing_generation_falls_back_to_the_first_chunk_quote(corpus, wide_embedder, rag_settings):
+    class BusyLLM:
+        def chat(self, messages, max_new_tokens=150):
+            raise TimeoutError("expired")
+
+    rag = AiSafetyRAG(corpus, wide_embedder, BusyLLM(), rag_settings)
+    assert rag.answer("Does the AI Act ban biometric identification?", Trace()) == \
+        "The AI Act bans biometric identification in real time. (AI Act, Art. 5(1))"
 
 
 def test_search_returns_only_the_asked_source_closest_first(store, embedder):
