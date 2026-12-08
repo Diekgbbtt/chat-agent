@@ -18,6 +18,8 @@ log = logging.getLogger("agent.ai_safety")
 EMPTY_REPLY = ("No relevant information could be retrieved from the knowledge base. "
                "Please reframe the question on AI safety.")
 KEYWORD_WEIGHT = 0.1  # the best BM25 match adds this much to its cosine similarity
+CITATION = r"\((?:[^()]|\([^()]*\))*\)"  # "(Regulation, Article 99(3))"
+SENTENCE_END = re.compile(rf"[.!?](?:\s*{CITATION})?(?=\s+[A-Z]|\s*$)|{CITATION}(?=\s+[A-Z])")
 WORD = re.compile(r"[a-z0-9§]+(?:[-'][a-z0-9]+)*", re.IGNORECASE)
 STOPWORDS = frozenset("""a an and are as at be by does for from has have how in is it its of on or
 that the this to was what when where which who whom why will with""".split())
@@ -75,25 +77,37 @@ class AiSafetyRAG:
         if not chunks:
             return EMPTY_REPLY
         try:
-            return self.llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
-                                  {"role": "user", "content": _prompt(question, chunks)}],
-                                 max_new_tokens=MAX_ANSWER_TOKENS)
+            return complete(self.llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
+                                           {"role": "user", "content": _prompt(question, chunks)}],
+                                          max_new_tokens=MAX_ANSWER_TOKENS))
         except Exception:
             log.exception("ai-safety generation failed")
             return f"{chunks[0].text} ({CITATIONS[chunks[0].source]}, {chunks[0].locator})"
 
 
 CITATIONS = {"act": "Regulation", "encyclical": "Magnifica Humanitas", "script": "Course script"}
-MAX_ANSWER_TOKENS = 150
+MAX_ANSWER_TOKENS = 250
+
+
+def complete(reply: str) -> str:
+    """The reply up to its last finished sentence, so a generation stopped at the token limit never shows
+    a half word or a half citation; a reply without any finished sentence stays as it is."""
+    reply = reply.strip()
+    if reply[-1:] in (".", "!", "?", ")") and reply.count("(") == reply.count(")"):
+        return reply
+    ends = [m.end() for m in SENTENCE_END.finditer(reply)]
+    return reply[:ends[-1]] if ends else reply
+
 
 SYSTEM_PROMPT = """You answer one question about AI regulation, AI safety or AI ethics for a chat user, \
 using only the document excerpts below. Use exactly their facts and never add facts of your own. Pick the \
-excerpts that answer the question and ignore the others. Keep the numbers, conditions and exceptions that \
-belong to the answer. Cite each fact right after it with the reference given in brackets, e.g. \
+excerpts that answer the question, wherever they are in the list, and ignore the others. Answer \
+only what the question asks, in one or two short, natural sentences: no background, no related rules, \
+no repetition. Keep the numbers, conditions and exceptions that belong to the answer. End every sentence \
+with the reference of the excerpt that states its fact, exactly as given in brackets, e.g. \
 (Regulation, Article 6(3)), (Magnifica Humanitas, paragraph 178) or (Course script, Ch. 12: Ethics in AI). \
-Answer in one to three short, natural sentences, and never mention excerpts, passages or documents you \
-were given. If no excerpt answers the question, reply only: "I couldn't find that in the AI Act or the \
-other documents I know." """
+Never mention excerpts, passages or documents you were given. If no excerpt answers the question, reply \
+only: "I couldn't find that in the AI Act or the other documents I know." """
 
 
 def _prompt(question: str, chunks: List[ScoredChunk]) -> str:

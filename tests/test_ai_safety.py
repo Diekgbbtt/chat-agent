@@ -197,3 +197,14 @@ def test_search_on_an_empty_source_returns_nothing(store, embedder):
     hits = store.search("script", embedder.embed("biometric"), 3)
     assert [hit.locator for hit in hits] == ["Ch. 3: Learning"]
     assert hits[0].similarity == pytest.approx(0.0)
+
+
+def test_a_reply_cut_at_the_token_limit_ends_at_its_last_finished_sentence():
+    assert ai_safety.complete("It is banned (Regulation, Article 5(1)). Schools are cov") == \
+        "It is banned (Regulation, Article 5(1))."
+    assert ai_safety.complete("Up to EUR 35 000 000. (Regulation, Article 99(3)) And then som") == \
+        "Up to EUR 35 000 000. (Regulation, Article 99(3))"
+    assert ai_safety.complete("No (Magnifica Humanitas, paragraph 198). See (Regulation, Article 5(1)") == \
+        "No (Magnifica Humanitas, paragraph 198)."
+    assert ai_safety.complete("A finished answer (Regulation, Article 4).") == \
+        "A finished answer (Regulation, Article 4)."
