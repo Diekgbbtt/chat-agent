@@ -3,7 +3,7 @@
 import sys
 
 from agent.config import load_settings
-from agent.cli import load_llm
+from agent.cli import load_ai_safety, load_llm
 from agent.core import build_agent
 from agent.kg import KnowledgeGraph
 from agent.speakeasy_bot import SpeakeasyBot
@@ -30,7 +30,9 @@ def main() -> None:
         max_fetch_rows=settings.max_fetch_rows,
         workers=settings.workers,
     )
-    agent = build_agent(kg, load_llm(settings), settings.rephrase_answers, settings.ratings_path)
+    llm = load_llm(settings)
+    agent = build_agent(kg, llm, settings.rephrase_answers, settings.ratings_path,
+                        ai_safety=load_ai_safety(settings, llm))
     bot = SpeakeasyBot(
         agent.answer,
         username=settings.username,
