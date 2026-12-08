@@ -250,3 +250,11 @@ Calibration happens after development, per the given design decisions.
   Units over 250 words are split and keep their locator, because bge reads at most 512 tokens.
 - Sources are the EUR-Lex and Vatican HTML pages in `data/rag/`; only the script is a PDF.
   `python -m agent.build_rag` rebuilds the store.
+- A3-A5 (2026-12-08, after the Speakeasy test run): the budget cascade is replaced. bge similarities sit
+  at 0.8-0.9, so a 1.5 budget kept two chunks and dropped answers such as Article 6(3).
+  The AI Act answers unless the encyclical's closest chunk is closer (the assignment's fallback rule);
+  the answering source's 48 candidates are re-ranked by cosine plus 0.1 x normalised BM25 and cut at 8;
+  up to 2 script chunks join when the script is at least as close. Floor 0.50.
+- Chunking: no recitals (they outranked the articles they explain); long list paragraphs one point each
+  ("Article 3(4)", "Article 5(1)(f)").
+- C7: the guard rewrites a context-dependent ai-safety follow-up into one complete question.

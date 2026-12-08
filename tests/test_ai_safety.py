@@ -5,7 +5,7 @@ import pytest
 from dataclasses import replace
 
 from agent import ai_safety
-from agent.ai_safety import AiSafetyRAG, CascadeParams, select
+from agent.ai_safety import AiSafetyRAG
 from agent.core import Trace
 from agent.vector_store import Chunk, InMemoryStore, ScoredChunk
 
@@ -52,48 +52,23 @@ def scored(source, similarity, locator="L"):
     return ScoredChunk(source, locator, f"{source} text at {similarity}", similarity)
 
 
-# The cascade: shared bar per level, AI Act first, budget = accumulated similarity, floor = hard stop.
+# The source choice: the AI Act answers unless the encyclical is closer; nothing below the floor.
 
-PARAMS = CascadeParams(bar=0.70, step=0.10, floor=0.10, budget=1.5)
-
-
-def test_the_bar_keeps_chunks_and_the_act_fills_before_the_encyclical():
-    candidates = {"act": [scored("act", 0.75, "A1"), scored("act", 0.70, "A2")],
-                  "encyclical": [scored("encyclical", 0.65, "E1")]}
-    kept = select(candidates, PARAMS)
-    assert [k.locator for k in kept] == ["A1", "A2", "E1"]  # E1 passes only at the deepened bar
-
-
-def test_the_budget_stops_the_fill():
-    """0.75 + 0.70 crosses nothing, so the fill runs to the bar's own limits: the budget is the
-    accumulated target, and a positive residual still admits at deeper bars."""
-    candidates = {"act": [scored("act", 0.75, "A1"), scored("act", 0.70, "A2"),
-                          scored("act", 0.68, "A3")]}
-    kept = select(candidates, PARAMS)
-    assert [k.locator for k in kept] == ["A1", "A2", "A3"]
+def test_the_encyclical_answers_only_when_it_is_closer(rag_settings):
+    store = InMemoryStore([
+        (Chunk("act", "Art. 50", "Providers owe transparency to users."), [0.0, 1.0]),
+        (Chunk("encyclical", "§178", "Data has become the new rare earth."), [1.0, 0.0]),
+    ])
+    rag = AiSafetyRAG(store, HashEmbedder(["rare earth", "transparency"]), None, rag_settings)
+    assert [c.locator for c in rag.retrieve("What is compared to rare earths?")] == ["§178"]
+    assert [c.locator for c in rag.retrieve("Who owes transparency?")] == ["Art. 50"]
 
 
-def test_chunks_below_the_floor_never_pass():
-    candidates = {"act": [scored("act", 0.05, "A1")], "encyclical": [scored("encyclical", 0.08, "E1")]}
-    assert select(candidates, PARAMS) == []
-
-
-def test_without_candidates_the_cascade_returns_nothing():
-    assert select({}, PARAMS) == []
-
-
-def test_deepening_admits_a_lone_weak_chunk():
-    candidates = {"act": [scored("act", 0.55, "A1")]}
-    kept = select(candidates, PARAMS)
-    assert [k.locator for k in kept] == ["A1"]
-
-
-def test_weak_matches_yield_one_deepened_chunk():
-    """The budget shrinks with the bar, so a weak-only question gets its closest chunk, not a pile."""
-    candidates = {"act": [scored("act", 0.25, "A1"), scored("act", 0.20, "A2"),
-                          scored("act", 0.15, "A3"), scored("act", 0.05, "A4")]}
-    kept = select(candidates, PARAMS)
-    assert [k.locator for k in kept] == ["A1"]  # A4 sits below the floor and is never admitted
+def test_rerank_lets_keyword_overlap_break_near_ties():
+    close = ScoredChunk("act", "A", "Rules on biometric identification.", 0.80)
+    fines = ScoredChunk("act", "B", "Administrative fines of up to EUR 35 000 000.", 0.79)
+    other = ScoredChunk("act", "C", "Providers keep technical documentation.", 0.70)
+    assert [c.locator for c in ai_safety.rerank("What are the fines?", [close, fines, other])] == ["B", "A", "C"]
 
 
 def test_the_embedder_imports_lazily():
@@ -126,23 +101,17 @@ def corpus():
     ])
 
 
-def test_retrieve_prefers_the_act_fills_from_the_encyclical_and_adds_close_script_chunks(
-        corpus, wide_embedder, rag_settings):
+def test_retrieve_takes_the_act_re_ranked_and_adds_close_script_chunks(corpus, wide_embedder, rag_settings):
     rag = AiSafetyRAG(corpus, wide_embedder, None, rag_settings)
-    hits = rag.retrieve("Does the AI Act ban biometric identification?")
-    assert [hit.locator for hit in hits] == ["Art. 5(1)", "Ch. 7: Vision", "Art. 10"]
+    hits = [hit.locator for hit in rag.retrieve("Does the AI Act ban biometric identification?")]
+    assert hits[:2] == ["Art. 5(1)", "Art. 10"]
+    assert hits[-1] == "Ch. 7: Vision" and "§12" not in hits and "Ch. 3: Learning" not in hits
 
 
-def test_retrieve_re_sorts_with_bm25_so_lexical_overlap_wins(corpus, wide_embedder, rag_settings):
-    settings = replace(rag_settings, ai_safety_budget=100.0)
-    rag = AiSafetyRAG(corpus, wide_embedder, None, settings)
-    hits = rag.retrieve("Does the AI Act ban biometric identification?")
-    assert [hit.locator for hit in hits][:3] == ["Art. 5(1)", "Art. 13", "Ch. 7: Vision"]
-
-
-def test_retrieve_cuts_at_top_k(corpus, wide_embedder, rag_settings):
-    rag = AiSafetyRAG(corpus, wide_embedder, None, replace(rag_settings, ai_safety_budget=100.0, ai_safety_top_k=2))
-    assert len(rag.retrieve("Does the AI Act ban biometric identification?")) == 2
+def test_retrieve_cuts_the_answering_source_at_top_k(corpus, wide_embedder, rag_settings):
+    rag = AiSafetyRAG(corpus, wide_embedder, None, replace(rag_settings, ai_safety_top_k=2))
+    assert [hit.source for hit in rag.retrieve("Does the AI Act ban biometric identification?")] == \
+        ["act", "act", "script"]
 
 
 def test_retrieve_returns_nothing_when_nothing_matches(corpus, wide_embedder, rag_settings):
@@ -178,7 +147,8 @@ def test_a_generated_answer_cites_its_chunks(corpus, wide_embedder, rag_settings
     prompt = rag.llm.asked[0]
     assert "Does the AI Act ban biometric identification?" in prompt
     assert "(Regulation, Art. 5(1))" in prompt and "(Course script, Ch. 7: Vision)" in prompt
-    assert dict(trace.steps).get("ai_safety_chunks") == ["Art. 5(1)", "Ch. 7: Vision", "Art. 10"]
+    chunks = dict(trace.steps).get("ai_safety_chunks")
+    assert chunks[0] == "Art. 5(1)" and chunks[-1] == "Ch. 7: Vision"
 
 
 def test_empty_retrieval_returns_the_fixed_reframe_reply(corpus, wide_embedder, rag_settings):

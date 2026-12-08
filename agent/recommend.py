@@ -54,6 +54,7 @@ QUESTIONS = {"period": "Do you prefer newer {} (after 2000) or older ones (befor
 NO_LENGTH = "I can't pick movies by length, because my knowledge graph has no running times."
 SHORT_FILM = "Q24862"
 MIN_COUNTRY_FILMS = 10
+MIN_SUBJECT_FILMS = 5
 ROLE_TEXT = {"P57": "directed by", "P161": "starring", "P58": "written by", "P86": "with music by",
              "P2515": "with costumes by", "P162": "produced by", "P344": "shot by"}
 
@@ -69,7 +70,7 @@ def _fresh() -> dict:
     return {"liked": [], "seen": [], "disliked": [], "genres": [], "people": [], "from_year": None,
             "to_year": None, "asked": False, "pending": None, "shown": [], "topic": None, "declined": None,
             "not_people": [], "not_genres": [], "excluded_decades": [], "phase": IDLE, "suggested": [],
-            "countries": [], "roles": {}, "topic_role": None, "short": False, "last_film": None}
+            "countries": [], "subjects": [], "roles": {}, "topic_role": None, "short": False, "last_film": None}
 
 
 class Recommender:
@@ -98,8 +99,16 @@ class Recommender:
             q = qid(country.value)
             if q in self.lex.ent2lbl:
                 countries[self.lex.label(q).lower()] = q
+        subjects = {}
+        rows = kg.query(f"SELECT ?s (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {FILM} ?f wdt:P921 ?s }} GROUP BY ?s "
+                        f"HAVING (COUNT(DISTINCT ?f) >= {min(MIN_SUBJECT_FILMS, least)})", max_rows=20_000).rows
+        for subject, _count in sorted(rows, key=lambda r: int(r[1].value)):
+            q = qid(subject.value)
+            if q in self.lex.ent2lbl:
+                subjects[self.lex.label(q).lower()] = q
         self.reader = SlotReader(self.lex, engine.parser.fuzzy_labels, genres,
-                                 lambda films: min(films, key=self._release), engine.parser._rank, countries)
+                                 lambda films: min(films, key=self._release), engine.parser._rank, countries,
+                                 subjects)
         self._ratings = sorted(self.rating.values())
 
     def wanted(self, text: str, session) -> bool:
@@ -180,6 +189,8 @@ class Recommender:
             state["liked"] = []
         if slots.countries:
             state["countries"] = slots.countries
+        if slots.subjects:
+            state["subjects"] = slots.subjects
         if slots.short:
             state["short"] = True
         if slots.genres:
@@ -202,7 +213,7 @@ class Recommender:
             similar = self._like_one if len(state["liked"]) == 1 else self._similar
             films, reasons = similar(state["liked"], state, excluded, trace)
             if not films and self._has_constraints(state):  # older wishes that this film doesn't fit: drop them
-                for key in ("genres", "people", "countries"):
+                for key in ("genres", "people", "countries", "subjects"):
                     state[key] = []
                 state["from_year"] = state["to_year"] = None
                 films, reasons = similar(state["liked"], state, excluded, trace)
@@ -301,8 +312,8 @@ class Recommender:
 
     @staticmethod
     def _has_constraints(state: dict) -> bool:
-        return bool(state["genres"] or state["people"] or state["countries"] or state["from_year"]
-                    or state["to_year"])
+        return bool(state["genres"] or state["people"] or state["countries"] or state["subjects"]
+                    or state["from_year"] or state["to_year"])
 
     def _excluded_films(self, state: dict, trace: "Optional[Trace]" = None) -> set:
         """Films holding ANY excluded feature ("without Robert De Niro", "but not horror",
@@ -335,6 +346,7 @@ class Recommender:
             parts.append(f"?f {roles} wd:{person} .")
         if state["countries"]:
             parts.append(f"VALUES ?c {{ {' '.join('wd:' + c for c in state['countries'])} }} ?f wdt:P495 ?c .")
+        parts += [f"?f wdt:P921 wd:{s} ." for s in state["subjects"]]
         years = [f"{YEAR} >= {int(state['from_year'])}" if state["from_year"] else "",
                  f"{YEAR} <= {int(state['to_year'])}" if state["to_year"] else ""]
         if any(years):
@@ -512,6 +524,8 @@ class Recommender:
             text += f" {ROLE_TEXT.get(role, 'with')} {self.lex.label(person)}"
         if state["countries"]:
             text += " made in " + " or ".join(self.lex.label(c) for c in state["countries"])
+        if state["subjects"]:
+            text += " about " + " and ".join(self.lex.label(s) for s in state["subjects"])
         start, end = state["from_year"], state["to_year"]
         if start and end and end - start == 9 and start % 10 == 0:
             text += f" from the {start}s"

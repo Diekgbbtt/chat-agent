@@ -37,10 +37,9 @@ def test_ai_safety_settings_carry_the_agreed_defaults(monkeypatch):
     assert s.ai_safety_store_path.endswith("rag_store/rag.sqlite")
     assert s.ai_safety_embed_model == "BAAI/bge-small-en-v1.5"
     assert s.ai_safety_top_k == 8
-    assert (s.ai_safety_bar, s.ai_safety_bar_step, s.ai_safety_floor) == (0.70, 0.10, 0.10)
-    assert s.ai_safety_budget == 1.5
-    assert s.ai_safety_candidates == 24
-    assert (s.ai_safety_script_bar, s.ai_safety_script_cap) == (0.70, 2)
+    assert s.ai_safety_floor == 0.50
+    assert s.ai_safety_candidates == 48
+    assert s.ai_safety_script_cap == 2
 
 
 def test_ai_safety_settings_accept_environment_overrides(monkeypatch):

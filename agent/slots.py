@@ -79,6 +79,7 @@ DEMONYMS = {"american": "united states of america", "usa": "united states of ame
             "iranian": "iran", "polish": "poland", "norwegian": "norway", "finnish": "finland", "greek": "greece",
             "turkish": "turkey", "argentinian": "argentina", "dutch": "kingdom of the netherlands",
             "belgian": "belgium", "hong kong": "hong kong", "taiwanese": "taiwan", "soviet": "soviet union"}
+SUBJECT_ALIASES = {"ai": "artificial intelligence", "a.i.": "artificial intelligence", "robots": "robot"}
 NOT_COUNTRIES = {"georgia", "jordan", "chad", "us"}  # also names and words; "US" only in upper case
 
 
@@ -104,17 +105,20 @@ class Slots:
     length: bool = False  # a runtime wish: the graph has no runtimes
     short: bool = False  # "something short": short films are preferred
     countries: List[str] = field(default_factory=list)  # country of origin
+    subjects: List[str] = field(default_factory=list)  # main subject: "movies about artificial intelligence"
     roles: dict = field(default_factory=dict)  # person -> the properties of their role ("directed by" -> P57)
     opinion: bool = False  # "do you recommend it?": a question about one film
     last_film: Optional[str] = None  # the last film named, for "it"
 
     def has_wish(self) -> bool:
-        return bool(self.liked or self.people or self.genres or self.countries or self.from_year or self.to_year)
+        return bool(self.liked or self.people or self.genres or self.countries or self.subjects or self.from_year
+                    or self.to_year)
 
 
 class SlotReader:
-    def __init__(self, lexicon, fuzzy_labels, genres: dict, first_film, rank=None, countries: Optional[dict] = None):
-        """`genres`/`countries`: name ("horror", "italy") -> Q-id; `first_film`: the first film of a series;
+    def __init__(self, lexicon, fuzzy_labels, genres: dict, first_film, rank=None, countries: Optional[dict] = None,
+                 subjects: Optional[dict] = None):
+        """`genres`/`countries`/`subjects`: name ("horror", "italy", "robot") -> Q-id; `first_film`: the first film of a series;
         `rank`: same-named entities, best known first."""
         self.lex = lexicon
         self.fuzzy_labels = fuzzy_labels
@@ -125,6 +129,11 @@ class SlotReader:
         self.countries = countries
         self.country_pattern = re.compile(r"\b(" + "|".join(map(re.escape, sorted(countries, key=len, reverse=True)))
                                           + r")\b", re.IGNORECASE) if countries else None
+        subjects = dict(subjects or {})
+        subjects.update({word: subjects[name] for word, name in SUBJECT_ALIASES.items() if name in subjects})
+        self.subjects = subjects
+        self.subject_pattern = re.compile(r"\babout (?:the |a |an )?(" + "|".join(
+            map(re.escape, sorted(subjects, key=len, reverse=True))) + r")s?\b", re.IGNORECASE) if subjects else None
         self.series = defaultdict(list)  # "star wars" -> the films titled "Star Wars: ..."
         for label, ids in lexicon.lbl2ent.items():
             if ":" in label:
@@ -178,6 +187,9 @@ class SlotReader:
                 if not any(a <= match.start() < b for a, b in taken) and (word.lower() != "us" or word == "US"):
                     slots.countries.append(self.countries.get(word.lower(), self.countries.get(word)))
             slots.countries = list(dict.fromkeys(slots.countries))
+        if self.subject_pattern:
+            slots.subjects = list(dict.fromkeys(self.subjects[m.group(1).lower()]
+                                                for m in self.subject_pattern.finditer(text)))
         films = [film for _start, _end, film, _person in names if film]
         slots.last_film = films[-1] if films else None
         slots.opinion = bool(OPINION.search(text)) and not MORE.search(text) and len(films) <= 1

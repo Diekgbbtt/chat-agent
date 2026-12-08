@@ -78,7 +78,8 @@ class GuardedHandler:
         # an insult never blocks a recommendation; a request the guard calls out of scope ("recommend me a
         # novel") is only one if the guard itself says so
         recommend = verdict.intent == "recommend" or (
-            "out_of_scope" not in verdict.labels and self.recommender.wanted(text, session) and not veto)
+            "out_of_scope" not in verdict.labels and not verdict.ai_safety_questions
+            and self.recommender.wanted(text, session) and not veto)
         opinion = self.recommender.reader.read(text).opinion  # "do you recommend The Godfather?"
         if opinion:
             recommend, verdict.movie_questions = True, []

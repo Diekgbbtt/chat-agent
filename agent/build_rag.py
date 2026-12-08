@@ -5,8 +5,9 @@ bge-small and writes one SQLite file with a sqlite-vec table.
     python -m agent.build_rag                  uses AI_SAFETY_STORE_PATH and the files in data/rag/
     python -m agent.build_rag --script PATH    the course script PDF, if it is not in data/rag/
 
-Chunks: AI Act one article paragraph, recital or annex part; encyclical one numbered paragraph;
-script one section. Units longer than MAX_WORDS are split, keeping their locator.
+Chunks: AI Act one article paragraph (long lists one point each: "Article 3(4)", "Article 5(1)(f)") or annex
+part, no recitals; encyclical one numbered paragraph; script one section.
+Other units longer than MAX_WORDS are split, keeping their locator.
 """
 
 import argparse
@@ -21,6 +22,8 @@ from agent.vector_store import Chunk
 
 DOCS = PROJECT_ROOT / "data" / "rag"
 MAX_WORDS = 250
+MIN_POINTS = 5  # a long unit with at least this many list points is chunked one point each
+POINT = re.compile(r"(?:^|(?<=[:;.]) )\(([a-z]{1,4}|\d{1,3})\) ")
 ACT_UNIT = re.compile(r"rct_(\d+)|(\d{3})\.(\d{3})|art_(\d+)|anx_([IVXL]+)$")
 SKIP_CLASSES = {"oj-ti-art", "oj-note", "oj-note-tag", "oj-doc-ti", "oj-ti-section-1", "oj-ti-section-2"}
 SEGMENT = re.compile(r"(?<=[.;:])\s+(?=\(?[A-Za-z0-9]{1,4}[.)]\s|[A-Z])")
@@ -42,10 +45,35 @@ def split(text: str, max_words: int = MAX_WORDS) -> list:
     return pieces + [" ".join(current)] if current else pieces
 
 
+def points(text: str):
+    """The intro and the top-level list points ("(a) ...", "(1) ..."); roman sub-points stay inside their point."""
+    found, expected = [], None
+    for match in POINT.finditer(text):
+        label = match.group(1)
+        if expected is None and label not in ("a", "1"):
+            continue
+        if expected is not None and label != expected:
+            continue
+        if label == "i" and "(ii) " in text[match.end():]:  # (h) (i) (ii): roman, not the letter after h
+            continue
+        found.append((label, match.start(), match.end()))
+        expected = str(int(label) + 1) if label.isdigit() else chr(ord(label) + 1)
+    if len(found) < MIN_POINTS:
+        return text, []
+    ends = [start for _, start, _ in found[1:]] + [len(text)]
+    return text[:found[0][1]].strip(), [(label, text[end:stop].strip())
+                                        for (label, _, end), stop in zip(found, ends)]
+
+
 def units_to_chunks(source: str, units) -> list:
     """(locator, heading, text) units -> chunks; each piece of a long unit repeats its heading."""
     chunks = []
     for locator, heading, text in units:
+        intro, listed = points(text) if len(text.split()) > MAX_WORDS else (text, [])
+        if listed:
+            lead = f"{heading}\n{' '.join(intro.split()[:40])}".strip()
+            chunks += units_to_chunks(source, [(f"{locator}({label})", lead, point) for label, point in listed])
+            continue
         for piece in split(text):
             chunks.append(Chunk(source, locator, f"{heading}\n{piece}" if heading else piece))
     return chunks
@@ -95,8 +123,8 @@ def act_units(path: Path):
         if not text:
             continue
         if recital:
-            yield f"Recital {recital}", "", re.sub(r"^\(\d+\)\s*", "", text)
-        elif article:
+            continue  # the preamble explains the articles; answers cite the articles themselves
+        if article:
             number = int(article)
             title = clean(parser.titles.get(f"art_{number}", "")).strip("`")
             yield f"Article {number}({int(paragraph)})", f"Article {number}: {title}", \

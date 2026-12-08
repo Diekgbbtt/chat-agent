@@ -105,12 +105,8 @@ class Settings:
     ai_safety_embed_model: str  # Hugging Face embedding model id (chunks and questions)
     ai_safety_embed_revision: str  # pinned model revision; "" = latest
     ai_safety_top_k: int  # final chunk count after the BM25 re-rank
-    ai_safety_bar: float  # cascade: the accepted similarity level at the start
-    ai_safety_bar_step: float  # cascade: the bar's decrease per level
-    ai_safety_floor: float  # cascade: chunk gate and hard stop
-    ai_safety_budget: float  # cascade: accumulated similarity target
+    ai_safety_floor: float  # below this similarity nothing is close enough to answer from
     ai_safety_candidates: int  # ANN candidates fetched per source and query
-    ai_safety_script_bar: float  # script chunks are corollary only: very high bar
     ai_safety_script_cap: int  # at most this many script chunks
 
 
@@ -140,11 +136,7 @@ def load_settings() -> Settings:
         ai_safety_embed_model=os.environ.get("AI_SAFETY_EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
         ai_safety_embed_revision=os.environ.get("AI_SAFETY_EMBED_REVISION", ""),
         ai_safety_top_k=max(1, _int_env("AI_SAFETY_TOP_K", 8)),
-        ai_safety_bar=_float_env("AI_SAFETY_BAR", 0.70),
-        ai_safety_bar_step=_float_env("AI_SAFETY_BAR_STEP", 0.10),
-        ai_safety_floor=_float_env("AI_SAFETY_FLOOR", 0.10),
-        ai_safety_budget=_float_env("AI_SAFETY_BUDGET", 1.5),
-        ai_safety_candidates=max(1, _int_env("AI_SAFETY_CANDIDATES", 24)),
-        ai_safety_script_bar=_float_env("AI_SAFETY_SCRIPT_BAR", 0.70),
+        ai_safety_floor=_float_env("AI_SAFETY_FLOOR", 0.50),
+        ai_safety_candidates=max(1, _int_env("AI_SAFETY_CANDIDATES", 48)),
         ai_safety_script_cap=max(0, _int_env("AI_SAFETY_SCRIPT_CAP", 2)),
     )
