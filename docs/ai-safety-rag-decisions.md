@@ -262,3 +262,7 @@ Calibration happens after development, per the given design decisions.
   worded unlike the article (Article 113, "when does it apply"). The store records its model; the bot keeps
   ai-safety answers off when the store's model differs from the one it loads.
 - C4 (2026-12-08): an injection no longer suppresses the ai-safety copy (as for movie questions); unsafe does.
+- A1 (2026-12-08, later): back to bge-small. With bge-base the fines questions lost Article 99(3)
+  (A4 answered EUR 1 500 000 from Article 100(2)) and Article 113 was still not found.
+- After an injection next to an answered ai-safety question, the reply adds a fixed line instead of the
+  guard's free text, which once contradicted the grounded answer.

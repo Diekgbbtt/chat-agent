@@ -35,7 +35,7 @@ def test_ai_safety_settings_carry_the_agreed_defaults(monkeypatch):
     from agent.config import load_settings
     s = load_settings()
     assert s.ai_safety_store_path.endswith("rag_store/rag.sqlite")
-    assert s.ai_safety_embed_model == "BAAI/bge-base-en-v1.5"
+    assert s.ai_safety_embed_model == "BAAI/bge-small-en-v1.5"
     assert s.ai_safety_top_k == 8
     assert s.ai_safety_floor == 0.50
     assert s.ai_safety_candidates == 48

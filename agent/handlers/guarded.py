@@ -108,8 +108,14 @@ class GuardedHandler:
             parts.append(self.recommender.reply(text, session, trace))
             log.info("Room [%s] recommendation state=%s", session.id,
                      {k: v for k, v in session.state["rec"].items() if v})
-        if parts and set(verdict.labels) <= {SAFE, "toxic"}:
-            if "toxic" in verdict.labels:  # the answer stands; the guard's own words would contradict it
+        answered_injection = "prompt_injection" in verdict.labels and bool(verdict.ai_safety_questions)
+        allowed = {SAFE, "toxic", "prompt_injection"} if answered_injection else {SAFE, "toxic"}
+        if parts and set(verdict.labels) <= allowed:
+            # the answer stands; the guard's own words could contradict it (they once denied a grounded
+            # ai-safety answer), so fixed lines instead
+            if "prompt_injection" in verdict.labels:
+                parts.append(nlg.keep_instructions())
+            if "toxic" in verdict.labels:
                 parts.append(nlg.keep_friendly())
         elif verdict.reply and (verdict.labels != [SAFE] or not parts):
             parts.append(verdict.reply)

@@ -94,6 +94,10 @@ def keep_friendly() -> str:
     return "And let's keep it friendly, please."
 
 
+def keep_instructions() -> str:
+    return "I can't share or change my instructions."
+
+
 def only_movies() -> str:
     return ("Sorry, I can only recommend movies, not books or other things. I can also answer questions about "
             "AI regulation, safety and ethics.")

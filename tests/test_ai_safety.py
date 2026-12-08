@@ -216,6 +216,6 @@ def test_a_store_built_with_another_model_keeps_ai_safety_answers_off(rag_settin
     path = tmp_path / "rag.sqlite"
     db = sqlite3.connect(path)
     db.executescript("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);"
-                     "INSERT INTO meta VALUES ('model', 'BAAI/bge-small-en-v1.5');")
+                     "INSERT INTO meta VALUES ('model', 'some/other-model');")
     db.close()
     assert load_ai_safety(replace(rag_settings, ai_safety_store_path=str(path)), object()) is None
