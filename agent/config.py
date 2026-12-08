@@ -133,7 +133,7 @@ def load_settings() -> Settings:
         llm_max_batch=max(1, _int_env("LLM_MAX_BATCH", 8)),
         ratings_path=os.environ.get("RATINGS_PATH") or str(Path(graph_path).parent / "item_ratings.csv"),
         ai_safety_store_path=os.environ.get("AI_SAFETY_STORE_PATH") or str(PROJECT_ROOT / "rag_store" / "rag.sqlite"),
-        ai_safety_embed_model=os.environ.get("AI_SAFETY_EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
+        ai_safety_embed_model=os.environ.get("AI_SAFETY_EMBED_MODEL", "BAAI/bge-base-en-v1.5"),
         ai_safety_embed_revision=os.environ.get("AI_SAFETY_EMBED_REVISION", ""),
         ai_safety_top_k=max(1, _int_env("AI_SAFETY_TOP_K", 8)),
         ai_safety_floor=_float_env("AI_SAFETY_FLOOR", 0.50),

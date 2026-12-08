@@ -208,3 +208,14 @@ def test_a_reply_cut_at_the_token_limit_ends_at_its_last_finished_sentence():
         "No (Magnifica Humanitas, paragraph 198)."
     assert ai_safety.complete("A finished answer (Regulation, Article 4).") == \
         "A finished answer (Regulation, Article 4)."
+
+
+def test_a_store_built_with_another_model_keeps_ai_safety_answers_off(rag_settings, tmp_path):
+    import sqlite3
+    from agent.cli import load_ai_safety
+    path = tmp_path / "rag.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);"
+                     "INSERT INTO meta VALUES ('model', 'BAAI/bge-small-en-v1.5');")
+    db.close()
+    assert load_ai_safety(replace(rag_settings, ai_safety_store_path=str(path)), object()) is None

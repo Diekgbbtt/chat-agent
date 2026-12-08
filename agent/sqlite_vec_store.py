@@ -21,6 +21,7 @@ class SqliteVecStore:
         self.db.enable_load_extension(True)
         sqlite_vec.load(self.db)
         self.db.enable_load_extension(False)
+        self.model = dict(self.db.execute("SELECT key, value FROM meta").fetchall()).get("model", "")
         self.lock = threading.Lock()
 
     def search(self, source: str, vector: Sequence[float], n: int) -> List[ScoredChunk]:

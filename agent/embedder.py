@@ -1,4 +1,4 @@
-"""The pinned bge-small-en-v1.5 embedder: chunk side plain, question side with the model's instruction.
+"""The pinned bge embedder (bge-base-en-v1.5 by default): chunks plain, questions with the model's instruction.
 
 The vector database lane embeds chunks without the instruction prefix; questions embed with it.
 One instance per process, shared by all chatrooms, like the LLM.

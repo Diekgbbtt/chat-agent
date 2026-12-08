@@ -258,3 +258,7 @@ Calibration happens after development, per the given design decisions.
 - Chunking: no recitals (they outranked the articles they explain); long list paragraphs one point each
   ("Article 3(4)", "Article 5(1)(f)").
 - C7: the guard rewrites a context-dependent ai-safety follow-up into one complete question.
+- A1 (2026-12-08): the embedding model is `BAAI/bge-base-en-v1.5` (768 dimensions); bge-small missed answers
+  worded unlike the article (Article 113, "when does it apply"). The store records its model; the bot keeps
+  ai-safety answers off when the store's model differs from the one it loads.
+- C4 (2026-12-08): an injection no longer suppresses the ai-safety copy (as for movie questions); unsafe does.

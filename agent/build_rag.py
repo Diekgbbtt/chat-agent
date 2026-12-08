@@ -1,6 +1,6 @@
 """
 Builds the ai-safety vector store: parses the three documents, chunks them, embeds the chunks with
-bge-small and writes one SQLite file with a sqlite-vec table.
+bge (AI_SAFETY_EMBED_MODEL) and writes one SQLite file with a sqlite-vec table.
 
     python -m agent.build_rag                  uses AI_SAFETY_STORE_PATH and the files in data/rag/
     python -m agent.build_rag --script PATH    the course script PDF, if it is not in data/rag/

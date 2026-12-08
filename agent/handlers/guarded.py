@@ -100,7 +100,8 @@ class GuardedHandler:
         # message order decides who answers first across the two kinds; a drifted copy that is no
         # substring of the message answers last, in its own stable order
         copies = [(text.find(question), 0, question, self._answer) for question in verdict.movie_questions]
-        copies += [(text.find(question), 1, question, self._ai_answer) for question in verdict.ai_safety_questions]
+        copies += [(text.find(question.rstrip("?.! ")), 1, question, self._ai_answer)  # "practices," vs "practices?"
+                   for question in verdict.ai_safety_questions]
         copies.sort(key=lambda entry: (entry[0] if entry[0] >= 0 else len(text), entry[1]))
         parts = [answer(question, session, trace) for _, _, question, answer in copies]
         if recommend:

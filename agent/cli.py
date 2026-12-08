@@ -37,6 +37,11 @@ def load_ai_safety(settings, llm):
     from agent.embedder import BgeEmbedder
     from agent.sqlite_vec_store import SqliteVecStore
     store = SqliteVecStore(settings.ai_safety_store_path)
+    if store.model != settings.ai_safety_embed_model:  # other vectors: every search would return noise
+        logging.getLogger("agent.cli").error("vector store built with %s, but the bot embeds with %s: "
+                                             "ai-safety answers stay off (rebuild with python -m agent.build_rag)",
+                                             store.model, settings.ai_safety_embed_model)
+        return None
     return AiSafetyRAG(store, BgeEmbedder(settings.ai_safety_embed_model, settings.ai_safety_embed_revision),
                        llm, settings)
 

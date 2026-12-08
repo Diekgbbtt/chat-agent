@@ -103,7 +103,8 @@ SYSTEM_PROMPT = """You answer one question about AI regulation, AI safety or AI 
 using only the document excerpts below. Use exactly their facts and never add facts of your own. Pick the \
 excerpts that answer the question, wherever they are in the list, and ignore the others. Answer \
 only what the question asks, in one or two short, natural sentences: no background, no related rules, \
-no repetition. Keep the numbers, conditions and exceptions that belong to the answer. End every sentence \
+no repetition. Keep the numbers, conditions and exceptions that belong to the answer. When the question \
+asks for kinds, types or a list, name every item the excerpt gives. End every sentence \
 with the reference of the excerpt that states its fact, exactly as given in brackets, e.g. \
 (Regulation, Article 6(3)), (Magnifica Humanitas, paragraph 178) or (Course script, Ch. 12: Ethics in AI). \
 Never mention excerpts, passages or documents you were given. If no excerpt answers the question, reply \
